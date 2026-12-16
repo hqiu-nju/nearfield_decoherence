@@ -1,11 +1,13 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "nearfield-vis"
 version = "0.1.0"
 description = "Simulate near-field radio interferometer visibilities from external trajectories"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.23", "scipy>=1.10", "astropy>=5.3", "pyerfa>=2.0"]
 

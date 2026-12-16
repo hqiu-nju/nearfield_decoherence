@@ -252,3 +252,7 @@ This produces the [positive CASA Fourier phase](https://codex-africanus.readthed
 The [MSv2](https://casacore.github.io/casacore-notes/229.html) path supports UTC centroids, ITRF antenna positions, topocentric channel frequencies and multiple data descriptions. Time averaging assumes fixed J2000 or ICRS fields and approximates the change of UVW during each exposure by Earth rotation. Correlations I, XX, YY, RR and LL receive Stokes I. Q, U, V and cross-hands receive zero. Each emitter is an independent, unpolarized point source. Beam patterns, transmitter spectral structure, ionosphere, receiver gains and noise are outside this model. Absolute phase depends on the trajectory and the correlator delay model.
 
 Run `python -m pytest -q` with python-casacore installed. Tests cover spherical curvature, baseline reversal, closure, retarded paths, time and bandwidth decorrelation, SCEPTer frame conversion, mixed spectral windows and flag-preserving injection. Imaging tests compare the FFT with a direct Fourier sum and check point-source positions, flux recovery, mask boundaries, weighting and FITS coordinates. MS tests skip when casacore is absent.
+
+## License
+
+This software is licensed under the [GNU General Public License, version 3 only](LICENSE) (`GPL-3.0-only`).
