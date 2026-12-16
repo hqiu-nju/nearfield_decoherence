@@ -2,7 +2,7 @@
 
 Turn externally propagated source coordinates into complex radio interferometer visibilities. The simulator works independently of [SCEPTer](https://gitlab.com/ska-telescope/rfims/ska-scepter). It accepts SCEPTer look angles, TEME state vectors or Earth-fixed Cartesian tracks.
 
-- **For the [ASKAP injection demo](#askap-injection-demo)**, simulate a two-source sky, add a satellite pass and image both Measurement Sets with the same far-field phase reference.
+- **For the [ASKAP injection demo](#askap-injection-demo)**, add a satellite pass to a two-source sky and compare far-field images directly from NPZ files.
 - **With an existing Measurement Set**, use its actual antenna pairs, timestamps, UVW, exposure times, channel grids and correlations. The simulator writes a new MS with a `NEARFIELD_DATA` column. Optionally add the signal to `DATA` or `CORRECTED_DATA` in that copy.
 - **To change the phase reference**, [focus measured visibilities or restore their original far-field reference](#focus-and-restore-measured-visibilities) in a new MS.
 - **With an array layout**, pass the antenna coordinates directly and choose a pointing, time grid and band. Save the simulated visibility cube and its coordinates as a NumPy archive.
@@ -59,7 +59,16 @@ The input is opened read-only. An existing output path or a template that alread
 
 ## ASKAP injection demo
 
-Use the ASKAP observation as a sampling template. The demo replaces every `DATA` cell with a synthetic, noiseless sky in Jy. It retains the original field direction, UVW, antennas, timestamps, exposures, 288 channels of XX, flags and weights. The sky has two stationary unpolarized point sources with flat spectra.
+From the project root, run the [demo](examples/askap_npz.py) directly from the six bundled NPZ parts. It needs NumPy, SciPy, Astropy and Matplotlib. The default run requires neither python-casacore nor a Measurement Set.
+
+```bash
+python -m pip install -e '.[demo]'
+python -m examples.askap_npz
+```
+
+The demo combines all six parts on a common UV grid before imaging and CLEAN. It writes `farfield.fits`, `injected.fits`, `difference.fits` and `comparison.png` to `demo/askap-npz/`. Use `--output` to choose a new directory for subsequent runs.
+
+The synthetic, noiseless sky uses the ASKAP field direction, UVW, antennas, timestamps, exposures, 288 channels of XX, flags and weights. It contains two stationary unpolarized point sources with flat spectra.
 
 | Source | East offset | North offset | Flux density |
 | --- | ---: | ---: | ---: |
@@ -80,20 +89,34 @@ with np.load("demo/askap-reference/part-00.npz", allow_pickle=False) as data:
 
 The far-field signal repeats while UVW is held fixed for eight integrations. Each file stores it once per block and retains the satellite at every time sample. Each part also contains `uvw_m`, `time_s` (UTC MJD seconds), `frequency_hz`, `channel_width_hz`, `exposure_s`, antenna indices and positions, phase centre, flags and weights. `setup.npz` supplies the remaining array and MS metadata.
 
-To [restore both Measurement Sets](examples/askap_npz.py) locally and reproduce the images from a fresh checkout, run the following from the project root. Choose a new output directory for each run. Add `--ms-only` to skip imaging.
+### Inject a different trajectory directly
+
+The default run adds the archived satellite visibilities to the sky on unflagged samples. Supply `--track` to recompute the satellite contribution from a trajectory on the same NPZ grid. This replaces the archived contribution and uses each integration's exposure and each channel's width. For example, rerun the [original pass](demo/askap-pass.csv) with the same 100 Jy source and two time segments per integration.
 
 ```bash
-python -m pip install -e '.[plot]'
-python -m examples.askap_npz --output demo/askap-injection
+python -m examples.askap_npz --track demo/askap-pass.csv --flux-jy 100 \
+    --time-steps 2 --output demo/askap-rerun
 ```
 
-In `farfield.ms`, `DATA` contains the two sources. In `injected.ms`, `DATA` also includes the near-field contribution on unflagged samples. The injected source alone is available in `NEARFIELD_DATA`. To rerun the [simulation](examples/askap_injection.py) from the restored grid, use `python -m examples.askap_injection demo/askap-injection/farfield.ms --output demo/askap-rerun`. The default [pass](demo/askap-pass.csv) uses 100 Jy, a height of 550 km at closest approach and an eastward speed of 7.5 km/s. Both simulations account for the 1 MHz channels and 13.824 ms integrations.
+For a SCEPTer look-angle CSV, also supply `--observer LON_DEG LAT_DEG HEIGHT_KM` for the propagation site. Tracks must cover the archived epochs, including the sub-exposure midpoints. The example pass has a height of 550 km at closest approach and an eastward speed of 7.5 km/s. Both simulations account for the 1 MHz channels and 13.824 ms integrations.
+
+### Image comparison
 
 ![ASKAP dirty and CLEAN images of the two-source sky before and after satellite injection and the change in mJy per beam](docs/askap-injection.png)
 
 The left and middle columns use the same intensity scale. The right column shows injected minus original in **mJy/beam**. The dirty-image difference isolates the satellite's response in this field and peaks at 7.59 mJy/beam. The lower difference also includes the effects of fitting separate CLEAN models. The pass is averaged over the observation and imaged at the original far-field phase centre, so its input flux does not appear as a compact 100 Jy peak.
 
-The repository includes the [far-field FITS](demo/askap-reference/farfield.fits), [injected FITS](demo/askap-reference/injected.fits) and [difference FITS](demo/askap-reference/difference.fits). The command above regenerates all three, the comparison figure and both Measurement Sets. To test another trajectory against exactly the same sky, reuse `farfield.ms` as the input and choose new output paths.
+The repository includes the [far-field FITS](demo/askap-reference/farfield.fits), [injected FITS](demo/askap-reference/injected.fits) and [difference FITS](demo/askap-reference/difference.fits) for comparison.
+
+### Optional Measurement Set export
+
+If you need MS files for another tool, install `python-casacore` and run
+
+```bash
+python -m examples.askap_npz --ms-only --output demo/askap-injection
+```
+
+This uses `setup.npz` to restore the archived observation. In `farfield.ms`, `DATA` contains the two sources. In `injected.ms`, `DATA` includes the satellite on unflagged samples and `NEARFIELD_DATA` holds the satellite alone. To run another injection through the [MS workflow](examples/askap_injection.py), reuse the restored far-field sky.
 
 ```python
 from nearfield import image_ms, load_tracks, simulate_ms

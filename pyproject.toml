@@ -12,6 +12,7 @@ requires-python = ">=3.10"
 dependencies = ["numpy>=1.23", "scipy>=1.10", "astropy>=5.3", "pyerfa>=2.0"]
 
 [project.optional-dependencies]
+demo = ["matplotlib>=3.7"]
 ms = ["python-casacore>=3.5"]
 plot = ["python-casacore>=3.5", "matplotlib>=3.7"]
 test = ["pytest>=7"]

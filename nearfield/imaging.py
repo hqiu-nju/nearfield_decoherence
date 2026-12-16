@@ -188,6 +188,21 @@ def _grid(chunks, n, cell):
     samples = 0
     max_w = 0.0
     for uvw, freq, vis, weight, flags in chunks:
+        uvw = np.asarray(uvw, dtype=float)
+        freq = np.asarray(freq, dtype=float)
+        vis = np.asarray(vis)
+        if (
+            uvw.ndim != 2
+            or uvw.shape[1] != 3
+            or freq.ndim != 1
+            or not freq.size
+            or vis.shape != (len(uvw), len(freq))
+        ):
+            raise ValueError(
+                "Expected UVW (rows, 3), frequencies (channels,) and vis (rows, channels)"
+            )
+        weight = np.broadcast_to(np.asarray(weight, dtype=float), vis.shape)
+        flags = np.broadcast_to(np.asarray(flags, dtype=bool), vis.shape)
         if not np.all(np.isfinite(freq) & (freq > 0)):
             raise ValueError("Frequencies must be finite and positive")
         valid = ~flags & np.isfinite(vis) & np.isfinite(weight) & (weight > 0)
@@ -225,7 +240,7 @@ def _grid(chunks, n, cell):
     return dirty, psf / norm, samples, max_w
 
 
-def _image(
+def image_visibility_chunks(
     chunks,
     *,
     npix=256,
@@ -236,6 +251,13 @@ def _image(
     mask=None,
     beam_arcsec=None,
 ):
+    """Image one stream of (uvw_m, frequency_hz, vis, weights, flags) batches.
+
+    Each batch contains (row, 3) UVW in metres, a channel frequency vector
+    and (row, channel) complex visibilities. Weights and flags broadcast to
+    the visibility shape. All rows must use the same phase centre. Combine
+    the weighted UV grids before the Fourier transform and CLEAN.
+    """
     if not isinstance(npix, (int, np.integer)) or npix < 3:
         raise ValueError("npix must be an integer >= 3")
     cell = np.deg2rad(cell_arcsec / 3600)
@@ -318,7 +340,7 @@ def image_visibilities(
         )
         for i in range(0, len(uvw), step)
     )
-    return _image(chunks, **options)
+    return image_visibility_chunks(chunks, **options)
 
 
 def _ms_weights(rows, channels, corr):
@@ -414,7 +436,7 @@ def image_ms(
                 channels = slice(None)
             if not isinstance(channels, slice) or not freq[channels].size:
                 raise ValueError("channels must select a nonempty slice")
-        result = _image(
+        result = image_visibility_chunks(
             _ms_chunks(ms, indices, column, freq, channels, corr), **options
         )
         units = ms.getcolkeywords(column).get("QuantumUnits", [])

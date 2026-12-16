@@ -1,4 +1,4 @@
-"""Pack or restore the synthetic ASKAP demo using ordinary NumPy arrays.
+"""Image the synthetic ASKAP demo directly from NumPy arrays.
 
 Each part has seven UVW blocks of eight integrations each. The far-field
 sky repeats exactly inside a block, so a singleton time axis is sufficient.
@@ -11,6 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
+from nearfield import image_visibility_chunks, load_tracks, simulate_rows
 from nearfield.ms import _tables
 
 PARTS = 6
@@ -24,6 +25,113 @@ SUBTABLES = (
     "POLARIZATION",
     "SPECTRAL_WINDOW",
 )
+
+
+def _satellite(data, tracks, time_steps):
+    if tracks is None:
+        return data["nearfield_jy"]
+    # Use exactly the stored far-field tracking grid, just as simulate_ms does.
+    times = data["time_s"]
+    vis = simulate_rows(
+        data["itrf_m"],
+        tracks,
+        time_s=times.ravel(),
+        antenna1=data["antenna1"].ravel(),
+        antenna2=data["antenna2"].ravel(),
+        uvw_m=data["uvw_m"].reshape(-1, 3),
+        frequency_hz=data["frequency_hz"],
+        channel_width_hz=data["channel_width_hz"],
+        exposure_s=data["exposure_s"].ravel(),
+        declination_rad=np.deg2rad(data["phase_centre_deg"][1]),
+        time_steps=time_steps,
+    )
+    return vis.astype(np.complex64).reshape(*times.shape, -1)
+
+
+def _parts(paths, centre, freq, product, tracks, time_steps):
+    for path in paths:
+        with np.load(path, allow_pickle=False) as data:
+            if not (
+                np.array_equal(data["frequency_hz"], freq)
+                and np.array_equal(data["phase_centre_deg"], centre)
+            ):
+                raise ValueError(
+                    f"Inconsistent frequency grid or phase centre in {path}"
+                )
+            flags = data["flags"]
+            uvw = data["uvw_m"]
+            weights = data["weights"]
+            if (
+                flags.shape != uvw.shape[:-1] + (len(freq),)
+                or uvw.shape[-1] != 3
+                or flags.shape != weights.shape
+            ):
+                raise ValueError(f"Inconsistent sample shapes in {path}")
+            if product == "nearfield":
+                vis = _satellite(data, tracks, time_steps)
+            else:
+                vis = np.broadcast_to(data["farfield_jy"], flags.shape)
+                if product == "injected":
+                    vis = vis + np.where(flags, 0, _satellite(data, tracks, time_steps))
+            if vis.shape != flags.shape:
+                raise ValueError(f"Inconsistent visibility shape in {path}")
+            yield (
+                uvw.reshape(-1, 3),
+                vis.reshape(-1, len(freq)),
+                weights.reshape(-1, len(freq)),
+                flags.reshape(-1, len(freq)),
+            )
+
+
+def _batches(parts, freq):
+    # Keep the same summation order as the MS imager, including batches that
+    # span two files. Only the final partial batch needs to carry over.
+    step = min(4096, max(1, 1_200_000 // len(freq)))
+    tail = None
+    for arrays in parts:
+        if tail is not None:
+            arrays = tuple(np.concatenate((a, b)) for a, b in zip(tail, arrays))
+        stop = len(arrays[0]) // step * step
+        for start in range(0, stop, step):
+            uvw, vis, weights, flags = (a[start : start + step] for a in arrays)
+            yield uvw, freq, vis, weights, flags
+        tail = tuple(a[stop:].copy() for a in arrays) if stop < len(arrays[0]) else None
+    if tail is not None:
+        uvw, vis, weights, flags = tail
+        yield uvw, freq, vis, weights, flags
+
+
+def image_npz(source, output, *, tracks=None, time_steps=2):
+    """Grid all six parts together and write the FITS products and comparison."""
+    from .askap_injection import CLEAN, GRID, plot_comparison, write_comparison
+
+    paths = [Path(source) / f"part-{i:02d}.npz" for i in range(PARTS)]
+    for path in paths:
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing ASKAP data part: {path}")
+    with np.load(paths[0], allow_pickle=False) as data:
+        centre, freq = data["phase_centre_deg"], data["frequency_hz"]
+
+    def image(product, **options):
+        print(f"Imaging {product} from NPZ", flush=True)
+        parts = _parts(paths, centre, freq, product, tracks, time_steps)
+        result = image_visibility_chunks(_batches(parts, freq), **GRID, **options)
+        result.unit = "Jy"
+        result.phase_centre_deg = tuple(centre)
+        result.frame = "J2000"
+        return result
+
+    output = Path(output)
+    if output.exists():
+        raise FileExistsError(f"Output already exists: {output}")
+    before = image("farfield", **CLEAN)
+    after = image("injected", **CLEAN)
+    added = image("nearfield", niter=0)
+    output.mkdir(parents=True)
+    write_comparison(before, after, added, output)
+    plot_comparison(output)
+    print(f"Wrote FITS images and {output / 'comparison.png'}")
+    return before, after
 
 
 def _setup(ms):
@@ -209,22 +317,66 @@ def restore(source, output):
     return far, mixed
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--input", type=Path, default=Path("demo/askap-reference"))
-    parser.add_argument("--output", type=Path, default=Path("demo/askap-injection"))
+    parser.add_argument("--output", type=Path, help="New directory for the products")
     parser.add_argument(
-        "--ms-only", action="store_true", help="Skip imaging and plotting"
+        "--track", type=Path, help="Simulate a replacement pass on the NPZ grid"
     )
-    args = parser.parse_args()
-    if args.output.exists():
+    parser.add_argument(
+        "--observer",
+        type=float,
+        nargs=3,
+        metavar=("LON_DEG", "LAT_DEG", "HEIGHT_KM"),
+        help="Propagation site for a SCEPTer look-angle track",
+    )
+    parser.add_argument("--scepter-frame", choices=("cysgp4", "wgs84"))
+    parser.add_argument(
+        "--flux-jy", type=float, help="Default flux for --track (100 Jy)"
+    )
+    parser.add_argument(
+        "--time-steps", type=int, help="Segments per integration for --track (2)"
+    )
+    parser.add_argument(
+        "--ms-only",
+        action="store_true",
+        help="Export the archived Measurement Sets instead of imaging",
+    )
+    args = parser.parse_args(argv)
+    output = args.output or Path(
+        "demo/askap-injection" if args.ms_only else "demo/askap-npz"
+    )
+    if output.exists():
         parser.error("Choose a new output directory")
-    far, mixed = restore(args.input, args.output)
-    if not args.ms_only:
-        from .askap_injection import image_pair, plot_comparison
-
-        image_pair(far, mixed, args.output)
-        plot_comparison(args.output)
+    if args.ms_only and args.track is not None:
+        parser.error(
+            "--ms-only restores the archived pass and cannot be used with --track"
+        )
+    if args.track is None and any(
+        option is not None
+        for option in (args.flux_jy, args.time_steps, args.observer, args.scepter_frame)
+    ):
+        parser.error("Trajectory options require --track")
+    if args.time_steps is not None and args.time_steps < 1:
+        parser.error("--time-steps must be positive")
+    try:
+        if args.ms_only:
+            restore(args.input, output)
+        else:
+            tracks = None
+            if args.track is not None:
+                tracks = load_tracks(
+                    args.track,
+                    flux_jy=100 if args.flux_jy is None else args.flux_jy,
+                    observer=args.observer,
+                    scepter_frame=args.scepter_frame or "cysgp4",
+                )
+            image_npz(
+                args.input, output, tracks=tracks, time_steps=args.time_steps or 2
+            )
+    except (OSError, ValueError, ImportError, KeyError) as exc:
+        parser.error(str(exc))
 
 
 if __name__ == "__main__":

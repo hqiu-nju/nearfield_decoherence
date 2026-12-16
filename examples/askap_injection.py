@@ -15,6 +15,8 @@ from nearfield import (
 )
 
 SKY = (PointSource(1.5, 1.0, 1.0), PointSource(-1.5, -1.0, 0.30))
+GRID = dict(npix=256, cell_arcsec=2.0)
+CLEAN = dict(gain=0.1, niter=2000, threshold=0.001)
 
 
 def make_observations(template, output, track_path, flux_jy=100.0, time_steps=2):
@@ -29,13 +31,14 @@ def make_observations(template, output, track_path, flux_jy=100.0, time_steps=2)
 
 
 def image_pair(far, mixed, output):
-    # Always image the original far-field phase reference. Both CLEAN runs
-    # must use the same threshold for the comparison to be meaningful.
-    grid = dict(npix=256, cell_arcsec=2.0, corr=0)
-    clean = dict(gain=0.1, niter=2000, threshold=0.001)
-    before = image_ms(far, column="DATA", **grid, **clean)
-    after = image_ms(mixed, column="DATA", **grid, **clean)
-    added = image_ms(mixed, column="NEARFIELD_DATA", **grid, niter=0)
+    before = image_ms(far, column="DATA", **GRID, **CLEAN)
+    after = image_ms(mixed, column="DATA", **GRID, **CLEAN)
+    added = image_ms(mixed, column="NEARFIELD_DATA", **GRID, niter=0)
+    return write_comparison(before, after, added, output)
+
+
+def write_comparison(before, after, added, output):
+    """Check the linear dirty-image response, then write both CLEAN runs."""
     np.testing.assert_array_equal(before.psf, after.psf)
     np.testing.assert_allclose(
         after.dirty - before.dirty, added.dirty, atol=1e-8, rtol=0
