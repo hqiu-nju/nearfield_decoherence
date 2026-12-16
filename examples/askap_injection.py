@@ -66,7 +66,7 @@ def write_comparison(before, after, added, output):
     return before, after
 
 
-def plot_comparison(output):
+def plot_comparison(output, *, setup=None, path=None):
     """Show both images on a common scale and their signed difference in mJy."""
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     from matplotlib.colors import AsinhNorm, LinearSegmentedColormap, Normalize
@@ -77,37 +77,56 @@ def plot_comparison(output):
     ink, muted, teal = "#112940", "#475f73", "#007c82"
     fig = Figure(figsize=(13, 10.8), facecolor="white")
     FigureCanvasAgg(fig)
-    fig.text(
-        0.067,
-        0.961,
-        "ASKAP   /   SYNTHETIC OBSERVATION",
-        color=teal,
-        weight="bold",
-        size=11,
-    )
-    fig.text(
-        0.067,
-        0.918,
-        "A near-field pass in a far-field image",
-        color=ink,
-        weight="bold",
-        size=24,
-    )
-    fig.text(
-        0.067,
-        0.888,
-        "Two point sources at 1.00 and 0.30 Jy    ·    Natural weighting    ·    "
-        "Identical UV coverage and phase centre",
-        color=muted,
-        size=12,
-    )
-    sky_norm = AsinhNorm(linear_width=0.025, vmin=-0.05, vmax=1.01)
+    bounds = None
+    if setup is None:
+        fig.text(
+            0.067,
+            0.961,
+            "ASKAP   /   SYNTHETIC OBSERVATION",
+            color=teal,
+            weight="bold",
+            size=11,
+        )
+        fig.text(
+            0.067,
+            0.918,
+            "Satellite interference in a far-field image",
+            color=ink,
+            weight="bold",
+            size=24,
+        )
+        fig.text(
+            0.067,
+            0.888,
+            "Two point sources at 1.00 and 0.30 Jy    ·    Natural weighting    ·    "
+            "Identical UV coverage and phase centre",
+            color=muted,
+            size=12,
+        )
+    else:
+        with fits.open(output / "injected.fits") as data:
+            iters = data[0].header["NITER"]
+            target = 1000 * data[0].header["THRESH"]
+            peak = 1000 * abs(data["RESIDUAL"].data).max()
+        detail = (
+            f"Natural weighting   ·   2″ pixels   ·   CLEAN target {target:g} mJy/beam"
+            f"   ·   {iters:,}/{CLEAN['niter']:,} iterations   ·   Peak residual {peak:.2f} mJy/beam"
+        )
+        bounds = setup.header(fig, 0.89, "FAR-FIELD IMAGING", detail)
+
+    # Keep the demo limits unless the injected signal extends beyond them.
+    with fits.open(output / "injected.fits") as hdus:
+        planes = [hdus[name].data for name in ("DIRTY", "RESTORED")]
+        lower = min(-0.05, np.floor(100 * np.min(planes)) / 100)
+        upper = max(1.01, np.ceil(100 * np.max(planes)) / 100)
+    sky_norm = AsinhNorm(linear_width=0.025, vmin=lower, vmax=upper)
+    zero = float(sky_norm(0))
     sky_cmap = LinearSegmentedColormap.from_list(
         "sky",
         [
             (0, "#b34823"),
-            (float(sky_norm(0)), "#f8f9f6"),
-            (0.58, "#64b9b0"),
+            (zero, "#f8f9f6"),
+            (zero + 0.44 * (1 - zero), "#64b9b0"),
             (1, "#0c243f"),
         ],
         N=1024,
@@ -117,7 +136,7 @@ def plot_comparison(output):
     low = min(-0.1, float(np.floor(1000 * min(diff.min(), rest_diff.min()))))
     high = max(1.0, float(np.ceil(1000 * max(diff.max(), rest_diff.max()))))
     diff_norm = Normalize(low, high)
-    headings = ["Far field only", "Far field + satellite", "Change after injection"]
+    headings = ["Far field only", "With satellite signal", "Change after injection"]
     with (
         fits.open(output / "farfield.fits") as far,
         fits.open(output / "injected.fits") as mix,
@@ -180,7 +199,12 @@ def plot_comparison(output):
                         np.linspace(0, high, 5) if col == 2 and low >= -0.1 else None
                     )
                     if col == 0:
-                        ticks = [-0.05, 0, 0.05, 0.1, 0.3, 0.5, 1]
+                        ticks = [lower]
+                        if lower < -0.4:
+                            ticks.extend([-0.3, -0.1, -0.05])
+                        ticks.extend([0, 0.05, 0.1, 0.3, 0.5, 1])
+                        if upper > 1.4:
+                            ticks.append(upper)
                     cb = fig.colorbar(
                         im,
                         cax=bar,
@@ -206,7 +230,7 @@ def plot_comparison(output):
         color=muted,
         size=10.5,
     )
-    fig.savefig(output / "comparison.png", dpi=150)
+    fig.savefig(path or output / "comparison.png", dpi=150, bbox_inches=bounds)
 
 
 def main():

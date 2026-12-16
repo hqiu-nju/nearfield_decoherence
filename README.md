@@ -8,7 +8,7 @@ Turn externally propagated source coordinates into complex radio interferometer 
 - **With an array layout**, pass the antenna coordinates directly and choose a pointing, time grid and band. Save the simulated visibility cube and its coordinates as a NumPy archive.
 - **To image the result**, grid the complex samples, form the dirty image and point-spread function, and run [Högbom CLEAN](#image-visibilities-and-run-clean).
 
-[UV coverage and spectra](#compare-uv-coverage-and-tracks) · [Baseline 15–22](demo/uv-diagnosis.md) · [CLEAN example](#image-visibilities-and-run-clean) · [Near-field focus](#why-distance-matters)
+[UV subtraction](#uv-plane-subtraction) · [UV coverage and spectra](#compare-uv-coverage-and-tracks) · [Baseline 15–22](demo/uv-diagnosis.md) · [CLEAN example](#image-visibilities-and-run-clean) · [Near-field focus](#why-distance-matters)
 
 ## Why distance matters
 
@@ -66,7 +66,7 @@ python -m pip install -e '.[demo]'
 python -m examples.askap_npz
 ```
 
-The demo combines all six parts on a common UV grid before imaging and CLEAN. It writes `farfield.fits`, `injected.fits`, `difference.fits` and `comparison.png` to `demo/askap-npz/`. Use `--output` to choose a new directory for subsequent runs.
+The demo combines all six parts on a common UV grid before imaging and CLEAN. It writes `farfield.fits`, `injected.fits`, `difference.fits`, `comparison.png` and `uv-subtraction.png` to `demo/askap-npz/`. Use `--output` to choose a new directory for subsequent runs.
 
 The synthetic, noiseless sky uses the ASKAP field direction, UVW, antennas, timestamps, exposures, 288 channels of XX, flags and weights. It contains two stationary unpolarized point sources with flat spectra.
 
@@ -100,6 +100,22 @@ python -m examples.askap_npz --track demo/askap-pass.csv --flux-jy 100 \
 
 For a SCEPTer look-angle CSV, also supply `--observer LON_DEG LAT_DEG HEIGHT_KM` for the propagation site. Tracks must cover the archived epochs, including the sub-exposure midpoints. The example pass has a height of 550 km at closest approach and an eastward speed of 7.5 km/s. Both simulations account for the 1 MHz channels and 13.824 ms integrations.
 
+### UV plane subtraction
+
+Run just the [visibility comparison](examples/uv_subtraction.py) to skip imaging and CLEAN. This writes `demo/askap-uv/uv-subtraction.png` and also accepts the `--track` and `--output` options above.
+
+```bash
+python -m examples.askap_npz --uv-only
+```
+
+![Four UV maps of the original two-source sky, injected data, isolated satellite and recovered sky, with the spectrum of baseline 15–22 below](docs/uv-subtraction.png)
+
+The demo subtracts **complex visibilities** at each integration, baseline and channel, before taking amplitudes. Subtracting the original sky from the injected data isolates the satellite. Subtracting the satellite model instead recovers the two-source sky. The model is exactly the one used for injection, so the maximum sky error of 5.4 µJy per visibility measures single-precision roundoff in this synthetic test.
+
+Each radial track spans the band in thousands of wavelengths (kλ). The colours show the weighted time mean of the amplitude in Jy, excluding flagged or invalid samples. The two outer panels share a linear scale, and the two middle panels share an inverse hyperbolic sine scale. The reflected tracks are complex conjugates.
+
+The circles mark baseline **15–22**. Near 1002 MHz its isolated satellite signal dips to 0.033 Jy while the recovered sky remains at 0.71 Jy. The open circles on the spectrum show the original sky. The imager uses the complex samples, so the mean amplitudes plotted here do not translate directly into image peaks.
+
 ### Image comparison
 
 ![ASKAP dirty and CLEAN images of the two-source sky before and after satellite injection and the change in mJy per beam](docs/askap-injection.png)
@@ -107,6 +123,12 @@ For a SCEPTer look-angle CSV, also supply `--observer LON_DEG LAT_DEG HEIGHT_KM`
 The left and middle columns use the same intensity scale. The right column shows injected minus original in **mJy/beam**. The dirty-image difference isolates the satellite's response in this field and peaks at 7.59 mJy/beam. The lower difference also includes the effects of fitting separate CLEAN models. The pass is averaged over the observation and imaged at the original far-field phase centre, so its input flux does not appear as a compact 100 Jy peak.
 
 The repository includes the [far-field FITS](demo/askap-reference/farfield.fits), [injected FITS](demo/askap-reference/injected.fits) and [difference FITS](demo/askap-reference/difference.fits) for comparison.
+
+### Bright and variable satellites
+
+[Compare the four ASKAP scenarios](docs/askap-scenarios/README.md) and reproduce the images, UV subtraction, [trajectories](docs/askap-scenarios/trajectories.png) and [light curves](docs/askap-scenarios/variable/light-curves.png). The two three-satellite runs use identical positions and timestamps. The variable satellites change in both mean brightness and variability relative to the steady 100 Jy sources.
+
+![Dirty-image changes for the original, bright, steady and variable passes and the three input light curves](docs/askap-scenarios/overview.png)
 
 ### Optional Measurement Set export
 

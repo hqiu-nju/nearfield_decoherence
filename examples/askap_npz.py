@@ -14,6 +14,8 @@ import numpy as np
 from nearfield import image_visibility_chunks, load_tracks, simulate_rows
 from nearfield.ms import _tables
 
+from .uv_subtraction import UVSubtraction, plot_subtraction
+
 PARTS = 6
 SHAPE = (7, 8, 276, 288)  # block, integration, baseline, channel
 ROWS = int(np.prod(SHAPE[:-1]))
@@ -45,10 +47,11 @@ def _satellite(data, tracks, time_steps):
         declination_rad=np.deg2rad(data["phase_centre_deg"][1]),
         time_steps=time_steps,
     )
-    return vis.astype(np.complex64).reshape(*times.shape, -1)
+    # Preserve double precision when adding a faint sky to a very bright pass.
+    return vis.reshape(*times.shape, -1)
 
 
-def _parts(paths, centre, freq, product, tracks, time_steps):
+def _parts(paths, centre, freq, product, tracks, time_steps, *, subtraction=None):
     for path in paths:
         with np.load(path, allow_pickle=False) as data:
             if not (
@@ -72,7 +75,13 @@ def _parts(paths, centre, freq, product, tracks, time_steps):
             else:
                 vis = np.broadcast_to(data["farfield_jy"], flags.shape)
                 if product == "injected":
-                    vis = vis + np.where(flags, 0, _satellite(data, tracks, time_steps))
+                    sky = vis
+                    satellite = _satellite(data, tracks, time_steps)
+                    if satellite.shape != flags.shape:
+                        raise ValueError(f"Inconsistent satellite shape in {path}")
+                    vis = sky + np.where(flags, 0, satellite)
+                    if subtraction is not None:
+                        subtraction.add(data, uvw, weights, flags, sky, satellite, vis)
             if vis.shape != flags.shape:
                 raise ValueError(f"Inconsistent visibility shape in {path}")
             yield (
@@ -101,8 +110,8 @@ def _batches(parts, freq):
         yield uvw, freq, vis, weights, flags
 
 
-def image_npz(source, output, *, tracks=None, time_steps=2):
-    """Grid all six parts together and write the FITS products and comparison."""
+def image_npz(source, output, *, tracks=None, time_steps=2, uv_only=False, setup=None):
+    """Compare the complex UV samples and optionally image all six parts."""
     from .askap_injection import CLEAN, GRID, plot_comparison, write_comparison
 
     paths = [Path(source) / f"part-{i:02d}.npz" for i in range(PARTS)]
@@ -112,10 +121,18 @@ def image_npz(source, output, *, tracks=None, time_steps=2):
     with np.load(paths[0], allow_pickle=False) as data:
         centre, freq = data["phase_centre_deg"], data["frequency_hz"]
 
+    subtraction = UVSubtraction(freq)
+
+    def parts(product):
+        return _parts(
+            paths, centre, freq, product, tracks, time_steps, subtraction=subtraction
+        )
+
     def image(product, **options):
         print(f"Imaging {product} from NPZ", flush=True)
-        parts = _parts(paths, centre, freq, product, tracks, time_steps)
-        result = image_visibility_chunks(_batches(parts, freq), **GRID, **options)
+        result = image_visibility_chunks(
+            _batches(parts(product), freq), **GRID, **options
+        )
         result.unit = "Jy"
         result.phase_centre_deg = tuple(centre)
         result.frame = "J2000"
@@ -124,12 +141,21 @@ def image_npz(source, output, *, tracks=None, time_steps=2):
     output = Path(output)
     if output.exists():
         raise FileExistsError(f"Output already exists: {output}")
-    before = image("farfield", **CLEAN)
-    after = image("injected", **CLEAN)
-    added = image("nearfield", niter=0)
+    if uv_only:
+        for _ in parts("injected"):
+            pass
+    else:
+        before = image("farfield", **CLEAN)
+        after = image("injected", **CLEAN)
+        added = image("nearfield", niter=0)
     output.mkdir(parents=True)
+    plot_options = {} if setup is None else {"setup": setup}
+    plot_subtraction(subtraction, output / "uv-subtraction.png", **plot_options)
+    print(f"Wrote {output / 'uv-subtraction.png'}")
+    if uv_only:
+        return
     write_comparison(before, after, added, output)
-    plot_comparison(output)
+    plot_comparison(output, **plot_options)
     print(f"Wrote FITS images and {output / 'comparison.png'}")
     return before, after
 
@@ -338,15 +364,20 @@ def main(argv=None):
     parser.add_argument(
         "--time-steps", type=int, help="Segments per integration for --track (2)"
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--uv-only",
+        action="store_true",
+        help="Plot the visibility subtraction without gridding or CLEAN",
+    )
+    mode.add_argument(
         "--ms-only",
         action="store_true",
         help="Export the archived Measurement Sets instead of imaging",
     )
     args = parser.parse_args(argv)
-    output = args.output or Path(
-        "demo/askap-injection" if args.ms_only else "demo/askap-npz"
-    )
+    default = "demo/askap-uv" if args.uv_only else "demo/askap-npz"
+    output = args.output or Path("demo/askap-injection" if args.ms_only else default)
     if output.exists():
         parser.error("Choose a new output directory")
     if args.ms_only and args.track is not None:
@@ -373,7 +404,11 @@ def main(argv=None):
                     scepter_frame=args.scepter_frame or "cysgp4",
                 )
             image_npz(
-                args.input, output, tracks=tracks, time_steps=args.time_steps or 2
+                args.input,
+                output,
+                tracks=tracks,
+                time_steps=args.time_steps or 2,
+                uv_only=args.uv_only,
             )
     except (OSError, ValueError, ImportError, KeyError) as exc:
         parser.error(str(exc))
