@@ -2,7 +2,9 @@
 
 Turn externally propagated source coordinates into complex radio interferometer visibilities. The simulator works independently of [SCEPTer](https://gitlab.com/ska-telescope/rfims/ska-scepter). It accepts SCEPTer look angles, TEME state vectors or Earth-fixed Cartesian tracks.
 
+- **For the [ASKAP injection demo](#askap-injection-demo)**, simulate a two-source sky, add a satellite pass and image both Measurement Sets with the same far-field phase reference.
 - **With an existing Measurement Set**, use its actual antenna pairs, timestamps, UVW, exposure times, channel grids and correlations. The simulator writes a new MS with a `NEARFIELD_DATA` column. Optionally add the signal to `DATA` or `CORRECTED_DATA` in that copy.
+- **To change the phase reference**, [focus measured visibilities or restore their original far-field reference](#focus-and-restore-measured-visibilities) in a new MS.
 - **With an array layout**, pass the antenna coordinates directly and choose a pointing, time grid and band. Save the simulated visibility cube and its coordinates as a NumPy archive.
 - **To image the result**, grid the complex samples, form the dirty image and point-spread function, and run [Högbom CLEAN](#image-visibilities-and-run-clean).
 
@@ -54,6 +56,110 @@ nearfield observation.ms pass.csv injected.ms --add-to CORRECTED_DATA --flux-jy 
 Use `--add-to DATA` if that column is calibrated in Jy. The code rejects explicitly incompatible units and warns if units are missing. **Coordinates alone do not specify received power.** Supply the apparent Stokes I flux density in Jy for each emitter. The default is 1 Jy per source, flat across the band. A file's `flux_jy` takes precedence over `--flux-jy`.
 
 The input is opened read-only. An existing output path or a template that already has `NEARFIELD_DATA` is refused. A complete copy is staged alongside the output, so allow space for the full MS and an extra complex64 column. The model includes all samples, including autocorrelations and flagged data. Addition skips `FLAG` and `FLAG_ROW` samples. Weights and flags stay unchanged. For large channel counts reduce `--chunk-rows` from 1024 to limit memory.
+
+## ASKAP injection demo
+
+Use the ASKAP observation as a sampling template. The demo replaces every `DATA` cell with a synthetic, noiseless sky in Jy. It retains the original field direction, UVW, antennas, timestamps, exposures, 288 channels of XX, flags and weights. The sky has two stationary unpolarized point sources with flat spectra.
+
+| Source | East offset | North offset | Flux density |
+| --- | ---: | ---: | ---: |
+| A | +1.5 arcmin | +1.0 arcmin | 1.00 Jy |
+| B | −1.5 arcmin | −1.0 arcmin | 0.30 Jy |
+
+The [NPZ dataset](demo/askap-reference) contains the complete synthetic observation. Six parts in time order cover all 336 integrations, 276 baselines and 288 channels of XX. Each part is about 37 MB. You can inspect one part with NumPy alone.
+
+```python
+import numpy as np
+
+with np.load("demo/askap-reference/part-00.npz", allow_pickle=False) as data:
+    satellite = data["nearfield_jy"]
+    sky = np.broadcast_to(data["farfield_jy"], satellite.shape)
+    injected = sky + np.where(data["flags"], 0, satellite)
+    print(injected.shape)  # (7 blocks, 8 integrations, 276 baselines, 288 channels)
+```
+
+The far-field signal repeats while UVW is held fixed for eight integrations. Each file stores it once per block and retains the satellite at every time sample. Each part also contains `uvw_m`, `time_s` (UTC MJD seconds), `frequency_hz`, `channel_width_hz`, `exposure_s`, antenna indices and positions, phase centre, flags and weights. `setup.npz` supplies the remaining array and MS metadata.
+
+To [restore both Measurement Sets](examples/askap_npz.py) locally and reproduce the images from a fresh checkout, run the following from the project root. Choose a new output directory for each run. Add `--ms-only` to skip imaging.
+
+```bash
+python -m pip install -e '.[plot]'
+python -m examples.askap_npz --output demo/askap-injection
+```
+
+In `farfield.ms`, `DATA` contains the two sources. In `injected.ms`, `DATA` also includes the near-field contribution on unflagged samples. The injected source alone is available in `NEARFIELD_DATA`. To rerun the [simulation](examples/askap_injection.py) from the restored grid, use `python -m examples.askap_injection demo/askap-injection/farfield.ms --output demo/askap-rerun`. The default [pass](demo/askap-pass.csv) uses 100 Jy, a height of 550 km at closest approach and an eastward speed of 7.5 km/s. Both simulations account for the 1 MHz channels and 13.824 ms integrations.
+
+![ASKAP dirty and CLEAN images of the two-source sky before and after satellite injection and the change in mJy per beam](docs/askap-injection.png)
+
+The left and middle columns use the same intensity scale. The right column shows injected minus original in **mJy/beam**. The dirty-image difference isolates the satellite's response in this field and peaks at 7.59 mJy/beam. The lower difference also includes the effects of fitting separate CLEAN models. The pass is averaged over the observation and imaged at the original far-field phase centre, so its input flux does not appear as a compact 100 Jy peak.
+
+The repository includes the [far-field FITS](demo/askap-reference/farfield.fits), [injected FITS](demo/askap-reference/injected.fits) and [difference FITS](demo/askap-reference/difference.fits). The command above regenerates all three, the comparison figure and both Measurement Sets. To test another trajectory against exactly the same sky, reuse `farfield.ms` as the input and choose new output paths.
+
+```python
+from nearfield import image_ms, load_tracks, simulate_ms
+
+tracks = load_tracks("demo/askap-pass.csv", flux_jy=100)
+mixed = simulate_ms("demo/askap-injection/farfield.ms", "another-pass.ms",
+                    tracks, add_to="DATA", time_steps=2)
+image_ms(mixed, column="DATA", npix=256, cell_arcsec=2,
+         niter=2000, threshold=0.001).write_fits("another-pass.fits")
+```
+
+For a different far-field sky, call `simulate_farfield_ms(template, output, sources)` with a list of `PointSource(east_arcmin, north_arcmin, flux_jy)` objects. The offsets are SIN projection coordinates relative to a single fixed field. The generator includes the W term in the source phase and removes stale corrected, model and focused visibility columns in the copy. The original MS stays unchanged.
+
+## Focus and restore measured visibilities
+
+To undo a phase-only near-field correction, use the exact delay that was
+applied. For a Measurement Set focused by this package, run
+
+```bash
+python -m nearfield.rephase focused.ms restored.ms --to far
+```
+
+This reads `FOCUSED_DATA` and the saved delays, then writes `FARFIELD_DATA`
+in a new copy. Use `image_ms("restored.ms", column="FARFIELD_DATA")` to image
+it. The standard `DATA` column stays unchanged.
+
+If another pipeline focused `CORRECTED_DATA` and saved a scalar residual
+delay in seconds per MS row, specify its column name. For example,
+
+```bash
+python -m nearfield.rephase external.ms restored.ms --to far \
+    --column CORRECTED_DATA --delay-column ORIGINAL_DELAY
+```
+
+The forward correction must have multiplied each visibility by
+\(\exp(-2\pi i\nu\tau)\), where \(\nu\) is the topocentric channel
+frequency in Hz. Restoration uses the conjugate. Verify the sign, units,
+channel grid and original far-field UVW and FIELD metadata. A delay applied
+with the opposite sign must be negated before using it here.
+
+To focus an observation and then undo the operation in Python, run
+
+```python
+from nearfield import load_tracks, rephase_ms
+
+track, = load_tracks("pass.csv")
+rephase_ms("observation.ms", "focused.ms", to="near", track=track)
+rephase_ms("focused.ms", "restored.ms", to="far")
+```
+
+On the command line, the forward step is
+`python -m nearfield.rephase observation.ms focused.ms --to near --track pass.csv`.
+It uses `DATA` by default. A single track generates a double-precision
+`NEARFIELD_DELAY` column with \(\tau=(R_q-R_p-W)/c\) and ignores source flux.
+You can also supply `--track` for the reverse step when no delay column
+exists and the original correction used this exact model. Match the original
+track, times, light-time setting and UVW convention. `--time-offset-s` shifts
+track lookup times only. See the [CRACO timing notes](demo/uv-diagnosis.md)
+before using a real ephemeris with the example cutout.
+
+Both operations rotate every unflagged correlation and copy flagged values
+unchanged. Keep flags fixed for a round trip. UVW, field directions, weights,
+and input columns are preserved. This restores the previous phase reference
+up to numerical precision. It cannot recover coherence lost during averaging
+or undo other calibration steps. The simulator's `NEARFIELD_DATA` contains
+synthetic visibilities, separate from the focused observations.
 
 ## Prepare a trajectory
 

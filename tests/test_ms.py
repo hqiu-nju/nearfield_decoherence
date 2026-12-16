@@ -259,3 +259,210 @@ def test_image_ms_weights_selection_and_fits(template, tmp_path, spectrum):
     )
     assert out.samples == 1
     assert out.dirty[16, 16] == pytest.approx(0, abs=1e-12)
+
+
+def test_rephase_round_trip(template, tmp_path):
+    from nearfield import rephase_ms
+
+    focused = tmp_path / "focused.ms"
+    restored = tmp_path / "restored.ms"
+    rephase_ms(
+        template,
+        focused,
+        to="near",
+        column="CORRECTED_DATA",
+        track=overhead(),
+        chunk_rows=3,
+    )
+    rephase_ms(focused, restored, to="far", chunk_rows=2)
+    with (
+        ct.table(str(template), ack=False) as src,
+        ct.table(str(restored), ack=False) as dst,
+    ):
+        assert "NEARFIELD_DELAY" not in src.colnames()
+        assert dst.getcolkeyword("FARFIELD_DATA", "QuantumUnits") == ["Jy"]
+        for i in range(src.nrows()):
+            ddid = src.getcell("DATA_DESC_ID", i)
+            freq = FREQ[1 - ddid]
+            delay = -src.getcell("UVW", i)[2] / 299_792_458.0
+            assert dst.getcell("NEARFIELD_DELAY", i) == pytest.approx(delay, abs=1e-16)
+            original = src.getcell("CORRECTED_DATA", i)
+            flagged = src.getcell("FLAG", i) | src.getcell("FLAG_ROW", i)
+            expected = original * np.exp(-2j * np.pi * freq * delay)[:, None]
+            expected[flagged] = original[flagged]
+            np.testing.assert_allclose(
+                dst.getcell("FOCUSED_DATA", i), expected, rtol=1e-7
+            )
+            np.testing.assert_allclose(
+                dst.getcell("FARFIELD_DATA", i), original, rtol=1.5e-7
+            )
+            for name in ("UVW", "FLAG", "FLAG_ROW", "CORRECTED_DATA", "DATA"):
+                np.testing.assert_array_equal(
+                    src.getcell(name, i), dst.getcell(name, i)
+                )
+
+
+def test_reverse_external_focus(template, tmp_path):
+    from nearfield.rephase import main
+
+    out = tmp_path / "far.ms"
+    with ct.table(str(template), readonly=False, ack=False) as ms:
+        ms.addcols(
+            ct.maketabdesc(
+                ct.makescacoldesc(
+                    "ORIGINAL_DELAY", 0.0, keywords={"QuantumUnits": ["s"]}
+                )
+            )
+        )
+        ms.putcol("ORIGINAL_DELAY", np.full(6, 1.1e-9))
+    main(
+        [
+            str(template),
+            str(out),
+            "--to",
+            "far",
+            "--column",
+            "DATA",
+            "--delay-column",
+            "ORIGINAL_DELAY",
+        ]
+    )
+    with ct.table(str(out), ack=False) as ms:
+        expected = 1j * np.exp(2j * np.pi * FREQ[1] * 1.1e-9)
+        data = ms.getcell("FARFIELD_DATA", 0)
+        np.testing.assert_allclose(data[:, 1], expected, rtol=1e-7)
+        assert data[0, 0] == 1j
+
+
+def test_rephase_moving_track(template, tmp_path):
+    from nearfield import rephase_ms, simulate_ms
+
+    model = tmp_path / "model.ms"
+    focused = tmp_path / "focused.ms"
+    restored = tmp_path / "restored.ms"
+    track = Track(
+        "moving", T0 + np.array([0, 2]), [[X + 550000, 0, 200], [X + 550000, 0, 15200]]
+    )
+    simulate_ms(template, model, [track], time_average=False, bandwidth_average=False)
+    rephase_ms(model, focused, column="NEARFIELD_DATA", to="near", track=track)
+    with ct.table(str(focused), ack=False) as ms:
+        for i in (0, 1, 3, 4, 5):
+            np.testing.assert_allclose(
+                ms.getcell("FOCUSED_DATA", i)[:, -1], 1, atol=1e-7
+            )
+    rephase_ms(model, restored, column="DATA", to="far", track=track)
+    with ct.table(str(restored), ack=False) as ms:
+        for i in (0, 1, 3, 4, 5):
+            expected = ms.getcell("NEARFIELD_DATA", i)[:, -1] * (i + 1j)
+            np.testing.assert_allclose(
+                ms.getcell("FARFIELD_DATA", i)[:, -1], expected, rtol=2e-7
+            )
+
+
+def test_rephase_requires_known_delay(template, tmp_path):
+    from nearfield import rephase_ms
+
+    output = tmp_path / "invalid.ms"
+    with pytest.raises(ValueError, match="NEARFIELD_DELAY"):
+        rephase_ms(template, output, to="far", column="DATA")
+    with pytest.raises(ValueError, match="outside"):
+        rephase_ms(template, output, to="near", track=overhead(), time_offset_s=10)
+    assert not output.exists()
+
+
+def test_two_point_sky_then_injection(template, tmp_path):
+    from nearfield import PointSource, simulate_farfield_ms
+
+    # Start with existing observed and model columns, as in the ASKAP demo.
+    old = simulate_ms(template, tmp_path / "old.ms", [overhead()])
+    sources = [PointSource(1.5, 1, 1), PointSource(-1.5, -1, 0.3)]
+    far = simulate_farfield_ms(old, tmp_path / "sky.ms", sources, chunk_rows=3)
+    mixed = simulate_ms(far, tmp_path / "mix.ms", [overhead()], add_to="DATA")
+    with (
+        ct.table(str(old), ack=False) as src,
+        ct.table(str(far), ack=False) as sky,
+        ct.table(str(mixed), ack=False) as out,
+    ):
+        assert "NEARFIELD_DATA" in src.colnames()
+        assert "CORRECTED_DATA" in src.colnames()
+        assert "NEARFIELD_DATA" not in sky.colnames()
+        assert "CORRECTED_DATA" not in sky.colnames()
+        assert sky.getcolkeyword("DATA", "QuantumUnits") == ["Jy"]
+        np.testing.assert_array_equal(
+            out.getcolkeyword("DATA", "FARFIELD_SKY")["flux_jy"], [1, 0.3]
+        )
+        for row in range(src.nrows()):
+            for name in ("FLAG", "FLAG_ROW", "TIME_CENTROID", "UVW", "EXPOSURE"):
+                np.testing.assert_array_equal(
+                    sky.getcell(name, row), src.getcell(name, row)
+                )
+                np.testing.assert_array_equal(
+                    out.getcell(name, row), src.getcell(name, row)
+                )
+            grid = 1 - row % 2
+            # Evaluate the full (u, v, w) phase independently of the generator.
+            u, v, w = src.getcell("UVW", row)
+            east, north = np.deg2rad([1.5, 1.0]) / 60
+            n = np.sqrt(1 - east**2 - north**2)
+            expected = 0
+            for sign, flux in [(1, 1), (-1, 0.3)]:
+                delay = (sign * (u * east + v * north) + w * (n - 1)) / 299792458
+                expected += (
+                    flux
+                    * np.exp(2j * np.pi * delay * FREQ[grid])
+                    * np.sinc(delay * WIDTH[grid])
+                )
+            response = [1, 0, 0, 1] if grid == 1 else [1, 1]
+            values = sky.getcell("DATA", row)
+            np.testing.assert_allclose(values, expected[:, None] * response, atol=1e-7)
+            np.testing.assert_array_equal(src.getcell("DATA", row), row + 1j)
+            mask = sky.getcell("FLAG", row) | sky.getcell("FLAG_ROW", row)
+            injected = out.getcell("NEARFIELD_DATA", row)
+            np.testing.assert_array_equal(
+                out.getcell("DATA", row), values + np.where(mask, 0, injected)
+            )
+
+
+def test_farfield_averaging_against_quadrature(template, tmp_path):
+    from nearfield import PointSource, simulate_farfield_ms
+    from nearfield.model import C, OMEGA
+
+    # At dec=0, (0,0,b) rotates to (b*sin(h),0,b*cos(h)).
+    with ct.table(str(template), readonly=False, ack=False) as ms:
+        ms.putcell("EXPOSURE", 0, 2.0)
+        ms.putcell("UVW", 0, np.array([0.0, 0.0, 5000.0]))
+        with ct.table(ms.getkeyword("FIELD"), readonly=False, ack=False) as field:
+            field.putcell("PHASE_DIR", 0, np.array([[0.0, 0.0]]))
+    source = PointSource(120, 0, 2)
+    path = simulate_farfield_ms(template, tmp_path / "average.ms", [source])
+    z, weights = np.polynomial.legendre.leggauss(32)
+    east = np.deg2rad(2.0)
+    delay = (
+        5000
+        * (
+            np.sin(OMEGA * z) * east
+            + np.cos(OMEGA * z) * (np.sqrt(1 - east * east) - 1)
+        )
+        / C
+    )
+    f = FREQ[1][:, None] + WIDTH[1] * z / 2
+    expected = 2 * np.einsum(
+        "tcf,t,f->c",
+        np.exp(2j * np.pi * delay[:, None, None] * f),
+        weights / 2,
+        weights / 2,
+    )
+    with ct.table(str(path), ack=False) as sky:
+        np.testing.assert_allclose(sky.getcell("DATA", 0)[:, 0], expected, atol=2e-6)
+
+
+def test_farfield_input_guards(template, tmp_path):
+    from nearfield import PointSource, simulate_farfield_ms
+
+    output = tmp_path / "invalid.ms"
+    for sources in [[], [PointSource(0, 0, -1)], [PointSource(4000, 0, 1)]]:
+        with pytest.raises(ValueError):
+            simulate_farfield_ms(template, output, sources)
+    assert not output.exists()
+    with pytest.raises(FileExistsError):
+        simulate_farfield_ms(template, template, [PointSource(1, 2, 3)])
