@@ -4,10 +4,21 @@ Turn externally propagated source coordinates into complex radio interferometer 
 
 - **With an existing Measurement Set**, use its actual antenna pairs, timestamps, UVW, exposure times, channel grids and correlations. The simulator writes a new MS with a `NEARFIELD_DATA` column. Optionally add the signal to `DATA` or `CORRECTED_DATA` in that copy.
 - **With an array layout**, pass the antenna coordinates directly and choose a pointing, time grid and band. Save the simulated visibility cube and its coordinates as a NumPy archive.
+- **To image the result**, grid the complex samples, form the dirty image and point-spread function, and run [Högbom CLEAN](#image-visibilities-and-run-clean).
+
+[UV coverage and spectra](#compare-uv-coverage-and-tracks) · [Baseline 15–22](demo/uv-diagnosis.md) · [CLEAN example](#image-visibilities-and-run-clean) · [Near-field focus](#why-distance-matters)
+
+## Why distance matters
+
+A nearby emitter sends a curved wavefront across the array. A conventional sky image can spread its signal over many pixels even when the antenna phases close. This synthetic 64-antenna example compares a distant point source and a source at 500 km.
+
+![Four dirty images showing far-field focus, defocus at 500 km, recovery with spherical focusing and loss from time averaging](nearfield_dirty_images.png)
+
+The top row uses a plane-wave focus. The lower left uses the true spherical path lengths and recovers the peak. In the lower right, motion during the 0.25 s integration has already reduced the coherent signal. Focusing at the midpoint cannot recover that loss. This illustration uses a separate 150 MHz array from the ASKAP example below.
 
 ## Run against an observation
 
-In the prepared workspace, use `.conda/bin/python` and `.conda/bin/nearfield`, or run `conda activate "$PWD/.conda"`. For a fresh installation with Measurement Set support, run the following from the project root.
+For a fresh installation with Measurement Set support, run the following from the project root. If you already have the local project environment, activate it with `conda activate "$PWD/.conda"`.
 
 ```bash
 conda create -n nearfield -c conda-forge python=3.13 python-casacore numpy scipy astropy pytest pip
@@ -145,9 +156,25 @@ np.savez("visibilities.npz", **result)
 
 ## Compare UV coverage and tracks
 
-With the plotting dependencies installed (`python -m pip install -e '.[plot]'`), run the following from the project root. The prepared demo already has the inputs and dependencies.
+The ASKAP example compares a CRACO observation with a synthetic 100 Jy pass. The two maps below use the **same stored UV coordinates**. Their colours show the median magnitude of each channel's unflagged visibilities. At right, each spectrum follows baseline 15–22 across the band.
+
+![ASKAP UV plane with the observed XX spectrum above and the simulated near-field spectrum below for antennas 15–22](demo/uv-plane.png)
+
+The observed `DATA` values are uncalibrated. Only the simulated `NEARFIELD_DATA` values are in Jy. The dip near 1002 MHz occurs because the simulated phase turns almost a full cycle during a 13.824 ms integration, cancelling much of the signal from a spectrally flat source.
+
+### Stored and projected tracks
+
+![ASKAP UV coverage and track comparison showing the initial displacement and motion of baseline 15–22](demo/uv-tracks.png)
+
+The 32.95 m separation compares stored MS coordinates with an independent projection from the archive. Accounting for the timing of the cutout and the celestial tangent axes reduces the initial discrepancy to 5.51 mm. The [diagnostic report](demo/uv-diagnosis.md) walks through the evidence. Both figures are also available in a [two-page PDF](demo/uv-comparison.pdf).
+
+### Reproduce the plots
+
+Install the plotting dependencies with `python -m pip install -e '.[plot]'`. The repository includes the synthetic pass and standalone archive. Recreating the observed plots also requires the original candidate MS. Skip the first command if you already have the local model MS.
 
 ```bash
+nearfield /path/to/candidate.ms demo/askap-pass.csv demo/askap-model.ms \
+    --flux-jy 100 --time-steps 2
 python examples/plot_uv.py --ms demo/askap-model.ms \
     --array demo/askap-visibility.npz --output demo
 ```
@@ -157,6 +184,53 @@ The script writes `uv-plane.png`, `uv-tracks.png` and the two-page `uv-compariso
 The amplitude maps use a short-scan approximation. Each channel's median unflagged magnitude is plotted at the baseline's time-median UV coordinates, scaled by frequency. The radial segments span the channel widths. Mirrored points are conjugates. The observed colour scale spans its 1st to 99th percentiles. The Jy model uses a square-root colour scale. The spectra use linear axes and include all unflagged values in the medians.
 
 The track comparison uses the stored MS coordinates and the independent array projection. It matches antennas and epochs, reports the initial separation and shows displacement from each track's own starting point. The overview uses the MS for recorded baselines and the archive for the additional projected baselines. The plotter expects a single field and data description, a complete cross-baseline grid, and an archive with matching antenna order, pointing and a subset of the MS epochs.
+
+## Image visibilities and run CLEAN
+
+The imager combines channels using each sample's frequency to convert metres to wavelengths. It Fourier transforms the weighted complex visibilities to make a dirty image and the same sampling weights to make a unit-peak point-spread function (PSF). Högbom CLEAN then deconvolves the **image** by subtracting shifted PSFs at the strongest positive or negative residuals.
+
+![Dirty and restored images of two point sources alongside the ASKAP point-spread function and CLEAN residual](docs/clean.png)
+
+This check puts two stationary sources of 1.00 and 0.30 Jy on the archived ASKAP UV coverage. The upper panels share a Jy/beam scale. The lower right shows the much smaller residual in **mJy/beam**. The peak residual falls below 1 mJy/beam in 121 iterations. Reproduce the figure with `python -m examples.plot_clean` using the bundled archive and Matplotlib.
+
+### From a Measurement Set
+
+```python
+from nearfield import image_ms
+
+image = image_ms(
+    "demo/askap-model.ms", column="NEARFIELD_DATA", corr=0,
+    npix=256, cell_arcsec=2, niter=500, gain=0.1,
+)
+print(image.iterations, image.threshold, abs(image.residual).max())
+image.write_fits("clean.fits")
+```
+
+Select `DATA` or `CORRECTED_DATA` to image an observed column. The MS is opened read-only. Choose one field, data description and parallel hand or Stokes I using `field_id`, `ddid` and the zero-based `corr` index. Use `channels=slice(100, 150)` to limit the band. The imager excludes autocorrelations, flagged samples and invalid or nonpositive weights. Natural weighting uses `WEIGHT_SPECTRUM` when available and otherwise `WEIGHT`.
+
+### From a standalone simulation
+
+```python
+import numpy as np
+from nearfield import image_visibilities
+
+with np.load("demo/askap-visibility.npz") as data:
+    image = image_visibilities(
+        data["uvw_m"], data["frequency_hz"], data["vis_jy"],
+        npix=256, cell_arcsec=2, threshold=0.05, niter=2000,
+    )
+    image.unit = "Jy"
+    image.phase_centre_deg = tuple(data["phase_centre_deg"])
+image.write_fits("pass.fits")
+```
+
+The same three keys are available directly from `simulate_array`. Pass optional `weights` and boolean `flags` broadcastable to the visibility shape. Pixels are indexed as `[north, east]` with the phase centre at `[npix // 2, npix // 2]`.
+
+- **Stopping** uses the first of `niter` iterations or a peak at or below `threshold`. The threshold is in the dirty image's units per beam. The default is three times the scaled median absolute deviation of the dirty image, a heuristic that can stop immediately on diffuse signals. Use `niter=0` for a dirty image alone or a boolean `mask` to restrict component selection.
+- **Restoration** convolves the signed component map with an elliptical Gaussian fitted to the central half-power lobe and adds the residual. Supply `beam_arcsec` for a circular FWHM if the fit is poorly constrained. The residual retains its dirty-beam scale.
+- **Output** includes `restored`, `dirty`, `psf`, `model` and `residual` arrays. The FITS file stores the restored image in the primary HDU and the other four maps in named extensions. Existing files are protected by default.
+
+This is a small-field, static-sky imager. It ignores the non-coplanar W term and reports the maximum omitted phase at the image corners in `max_w_phase_rad`. It assumes one continuum sky across the selected channels. CLEAN removes sidelobes under that assumption. A moving near-field source can remain defocused, and its restored peak need not equal its input flux.
 
 ## Phase and averaging
 
@@ -177,4 +251,4 @@ This produces the [positive CASA Fourier phase](https://codex-africanus.readthed
 
 The [MSv2](https://casacore.github.io/casacore-notes/229.html) path supports UTC centroids, ITRF antenna positions, topocentric channel frequencies and multiple data descriptions. Time averaging assumes fixed J2000 or ICRS fields and approximates the change of UVW during each exposure by Earth rotation. Correlations I, XX, YY, RR and LL receive Stokes I. Q, U, V and cross-hands receive zero. Each emitter is an independent, unpolarized point source. Beam patterns, transmitter spectral structure, ionosphere, receiver gains and noise are outside this model. Absolute phase depends on the trajectory and the correlator delay model.
 
-Run `python -m pytest -q` with python-casacore installed. Tests cover spherical curvature, baseline reversal, closure, retarded paths, time and bandwidth decorrelation, SCEPTer frame conversion, mixed spectral windows and flag-preserving injection. MS tests skip when casacore is absent.
+Run `python -m pytest -q` with python-casacore installed. Tests cover spherical curvature, baseline reversal, closure, retarded paths, time and bandwidth decorrelation, SCEPTer frame conversion, mixed spectral windows and flag-preserving injection. Imaging tests compare the FFT with a direct Fourier sum and check point-source positions, flux recovery, mask boundaries, weighting and FITS coordinates. MS tests skip when casacore is absent.

@@ -202,3 +202,60 @@ def test_cli_scepter_ephemeris(template, tmp_path, capsys):
         np.testing.assert_allclose(abs(model[:, 0]), 10, rtol=1e-6)
         assert ms.getcell("DATA", 0)[0, 0] == 1j  # flagged
         np.testing.assert_allclose(ms.getcell("DATA", 0)[1, 0], 1j + model[1, 0])
+
+
+@pytest.mark.parametrize("spectrum", ["none", "mixed", "all"])
+def test_image_ms_weights_selection_and_fits(template, tmp_path, spectrum):
+    from astropy.io import fits
+    from astropy.wcs import WCS
+    from nearfield import image_ms
+
+    with ct.table(str(template), readonly=False, ack=False) as ms:
+        ms.putcell("WEIGHT", 0, np.ones(4, dtype=np.float32))
+        ms.putcell("WEIGHT", 4, np.full(4, 3, dtype=np.float32))
+        if spectrum != "none":
+            col = ct.makearrcoldesc("WEIGHT_SPECTRUM", 0.0, ndim=2, valuetype="float")
+            ms.addcols(ct.maketabdesc(col))
+            ms.putcell("WEIGHT_SPECTRUM", 4, np.ones((3, 4), dtype=np.float32))
+            if spectrum == "all":
+                weights = np.full((3, 4), 2, dtype=np.float32)
+                weights[2, 0] = 0
+                ms.putcell("WEIGHT_SPECTRUM", 0, weights)
+
+    with pytest.raises(ValueError, match="single field_id and ddid"):
+        image_ms(template)
+    with pytest.raises(ValueError, match="correlation"):
+        image_ms(template, ddid=0, corr=1)
+    with pytest.raises(ValueError, match="nonempty slice"):
+        image_ms(template, ddid=0, channels=slice(10, 11))
+
+    # Row 2 is flagged. In rows 0 and 4 the first channel is flagged.
+    out = image_ms(template, ddid=0, field_id=0, npix=32, niter=0)
+    assert out.samples == (3 if spectrum == "all" else 4)
+    expected = 3 if spectrum == "none" else 2
+    assert out.dirty[16, 16] == pytest.approx(expected)
+    assert out.unit == "Jy"
+    path = tmp_path / "sky.fits"
+    out.write_fits(path)
+    with fits.open(path) as fits_file:
+        header = fits_file[0].header
+        assert header["BUNIT"] == "Jy/beam"
+        assert header["RADESYS"] == "FK5"
+        assert "BUNIT" not in fits_file["PSF"].header
+        assert fits_file["MODEL"].header["BUNIT"] == "Jy/pixel"
+        centre = WCS(header).pixel_to_world_values(16, 16)
+        np.testing.assert_allclose(centre, np.rad2deg([2.693, np.arcsin(12.5 / 80)]))
+    with ct.table(str(template), readonly=False, ack=False) as ms:
+        # Autocorrelation must not contribute.
+        ms.putcell("ANTENNA2", 4, ms.getcell("ANTENNA1", 4))
+    out = image_ms(
+        template,
+        column="CORRECTED_DATA",
+        ddid=0,
+        corr=3,
+        channels=slice(1, 2),
+        niter=0,
+        npix=32,
+    )
+    assert out.samples == 1
+    assert out.dirty[16, 16] == pytest.approx(0, abs=1e-12)
