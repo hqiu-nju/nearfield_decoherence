@@ -1,0 +1,180 @@
+# Near-field visibility simulator
+
+Turn externally propagated source coordinates into complex radio interferometer visibilities. The simulator works independently of [SCEPTer](https://gitlab.com/ska-telescope/rfims/ska-scepter). It accepts SCEPTer look angles, TEME state vectors or Earth-fixed Cartesian tracks.
+
+- **With an existing Measurement Set**, use its actual antenna pairs, timestamps, UVW, exposure times, channel grids and correlations. The simulator writes a new MS with a `NEARFIELD_DATA` column. Optionally add the signal to `DATA` or `CORRECTED_DATA` in that copy.
+- **With an array layout**, pass the antenna coordinates directly and choose a pointing, time grid and band. Save the simulated visibility cube and its coordinates as a NumPy archive.
+
+## Run against an observation
+
+In the prepared workspace, use `.conda/bin/python` and `.conda/bin/nearfield`, or run `conda activate "$PWD/.conda"`. For a fresh installation with Measurement Set support, run the following from the project root.
+
+```bash
+conda create -n nearfield -c conda-forge python=3.13 python-casacore numpy scipy astropy pytest pip
+conda activate nearfield
+python -m pip install --no-deps -e .
+```
+
+For an array-only installation, `python -m pip install .` is sufficient. On systems with compatible casacore wheels, `python -m pip install '.[ms,test]'` also installs MS support and pytest.
+
+To exercise the workflow with any short observation, generate a synthetic eastward pass 550 km above the array at 7.5 km/s. This straight-line trajectory is a numerical example.
+
+```bash
+python examples/make_pass.py observation.ms pass.csv
+nearfield observation.ms pass.csv model.ms --flux-jy 100 --time-steps 2
+```
+
+Inspect the model in the new MS. Each cell has shape `(channel, correlation)`.
+
+```python
+from casacore.tables import table
+
+with table("model.ms", ack=False) as ms:
+    signal = ms.getcell("NEARFIELD_DATA", 0)
+    print(signal.shape, signal[:3])
+```
+
+To inject into calibrated data, start from the original template and choose a new destination.
+
+```bash
+nearfield observation.ms pass.csv injected.ms --add-to CORRECTED_DATA --flux-jy 100 --time-steps 2
+```
+
+Use `--add-to DATA` if that column is calibrated in Jy. The code rejects explicitly incompatible units and warns if units are missing. **Coordinates alone do not specify received power.** Supply the apparent Stokes I flux density in Jy for each emitter. The default is 1 Jy per source, flat across the band. A file's `flux_jy` takes precedence over `--flux-jy`.
+
+The input is opened read-only. An existing output path or a template that already has `NEARFIELD_DATA` is refused. A complete copy is staged alongside the output, so allow space for the full MS and an extra complex64 column. The model includes all samples, including autocorrelations and flagged data. Addition skips `FLAG` and `FLAG_ROW` samples. Weights and flags stay unchanged. For large channel counts reduce `--chunk-rows` from 1024 to limit memory.
+
+## Prepare a trajectory
+
+Use UTC Modified Julian Dates **in days** for files. Preserve double precision. Samples must be strictly increasing per source. Provide a continuous trajectory spanning all requested epochs, including the first and last sub-exposure midpoints when using multiple time steps. The simulator interpolates inside each track and rejects extrapolation. A single sample works only at that epoch and assumes zero Earth-fixed velocity if omitted.
+
+To send observation times to a separate propagation environment, export the sorted unique MS exposure centroids.
+
+```python
+import numpy as np
+from nearfield import ms_times_mjd
+
+mjd = ms_times_mjd("observation.ms")
+np.save("epochs.npy", mjd)
+```
+
+### SCEPTer ephemeris CSV
+
+Run this part in a SCEPTer environment with access to the TLE archive. The observer coordinates here are examples. Keep the same longitude, latitude and height when loading the file. Choose the desired satellites before simulation.
+
+```python
+import numpy as np
+from scepter.scenario.tlefinder import propagate_constellation
+
+mjd = np.load("epochs.npy")
+eph = propagate_constellation(
+    const_name="starlink", obs_mjds=mjd, tle_folder="/path/to/TLEs",
+    obs_lon=116.6708, obs_lat=-26.7033, obs_height_km=0.377,
+    backend="cpu", min_elevation_deg=None,
+)
+# Example selection of the satellite with the highest peak elevation.
+sat_id = eph.loc[eph.sat_el.idxmax(), "norad"]
+selected = eph[eph.norad == sat_id].sort_values("mjd")
+selected.to_csv("satellite.csv", index=False, float_format="%.17g")
+```
+
+```bash
+nearfield observation.ms satellite.csv satellite.ms \
+  --observer 116.6708 -26.7033 0.377 --flux-jy 10 --min-elevation-deg 0
+```
+
+Required fields are `mjd,norad,sat_az,sat_el,sat_range_km`. Azimuth is measured east of north in degrees, elevation in degrees and slant range in km. The observer height is in **km**. The default conversion reverses the cysgp4 WGS72 and GMST(UTC) geometry and uses Astropy to transform TEME to ITRS. Use `--scepter-frame wgs84` for angles already referenced to a WGS84 terrestrial tangent plane.
+
+Keep samples below the horizon in the trajectory and apply `--min-elevation-deg 0` during simulation. Otherwise a spline can bridge gaps between passes. The mask uses the geodetic horizon at the antenna centroid. By default there is no elevation cut, which also permits terrestrial transmitters.
+
+### TEME positions and velocities
+
+For precise work, prefer unrounded Cartesian states. Export the propagation arrays together with their UTC epochs. The simulator uses [Astropy's TEME to ITRS transform](https://docs.astropy.org/en/stable/coordinates/satellites.html), including the frame rotation in the velocity. It uses local IERS tables with network updates disabled. Keep `astropy-iers-data` current for the observation date.
+
+```python
+np.savez("states.npz", mjd=mjd, eci_pos=result["eci_pos"], eci_vel=result["eci_vel"])
+```
+
+```bash
+nearfield observation.ms states.npz satellite-model.ms --min-elevation-deg 0
+```
+
+| NPZ key | Meaning |
+| --- | --- |
+| `mjd` | UTC days, shape `(T,)` |
+| `eci_pos` | TEME km, shape `(T,S,3)`, `(T,1,S,3)` or `(T,3)` |
+| `eci_vel` | Optional TEME km/s with matching axes |
+| `source` or `norad` | Optional unique labels, one per source |
+| `flux_jy` | Optional scalar, `(S,)`, `(T,S)` or `(T,)` for a single source |
+
+For repeated observer axes, export one observer slice of the geocentric state. Archived TLE files and scenario power outputs must first be propagated into coordinates.
+
+### Other propagators
+
+For Earth-fixed ITRF / ECEF metres, use a CSV with columns `mjd,x_m,y_m,z_m` and optional `source` and `flux_jy`. Sources may be interleaved. The following synthetic example shows the format.
+
+```csv
+mjd,source,x_m,y_m,z_m,flux_jy
+60000.000000000000,object1,6928137,0,0,12
+60000.000011574074,object1,6928133,7500,0,12
+```
+
+Use `Track(name, time_s, itrf_m, flux_jy, velocity_m_s)` directly in Python for Earth-fixed velocities. Here `time_s` is UTC MJD **seconds**, matching the MS. Positions are interpolated with cubic Hermite splines when velocities are supplied and cubic splines otherwise. Flux uses linear interpolation. Choose the propagation cadence by checking convergence of complex phase. Sparse or discontinuous tracks can dominate the error.
+
+## Simulate a SCEPTer array without an MS
+
+Given a SCEPTer `ArrayLayout`, save `np.save("antennas.npy", layout.itrf_m)`. Any real antenna coordinate array of shape `(antenna, 3)` in ITRF metres works. In the standalone environment, run the following.
+
+```python
+import numpy as np
+from nearfield import load_tracks, simulate_array
+
+tracks = load_tracks("states.npz", flux_jy=10)
+result = simulate_array(
+    np.load("antennas.npy"), tracks,
+    mjd=tracks[0].time_s / 86400,
+    phase_centre_deg=(45.0, -40.0),  # ICRS RA and Dec
+    frequency_hz=np.arange(800, 816) * 1e6,
+    channel_width_hz=1e6, exposure_s=0.013824,
+    min_elevation_deg=0,
+)
+np.savez("visibilities.npz", **result)
+```
+
+`vis_jy` has shape `(time, baseline, channel)` for every pair with `antenna1 < antenna2`. The archive includes the antenna indices, ITRF positions, epochs, pointing, CASA-oriented UVW in metres, frequencies, widths and exposures. For exact alignment with a real MS, use `simulate_ms(template, output, tracks)` or the CLI. The standalone grid has its own baseline order.
+
+## Compare UV coverage and tracks
+
+With the plotting dependencies installed (`python -m pip install -e '.[plot]'`), run the following from the project root. The prepared demo already has the inputs and dependencies.
+
+```bash
+python examples/plot_uv.py --ms demo/askap-model.ms \
+    --array demo/askap-visibility.npz --output demo
+```
+
+The script writes `uv-plane.png`, `uv-tracks.png` and the two-page `uv-comparison.pdf`. By default it highlights the longest observed projected baseline at the first shared epoch. Use `--baseline 1 2` to select antenna **names**, `--channel 143` for the coverage frequency and `--corr 0` for the correlation. Channel and correlation indices start at zero.
+
+The amplitude maps use a short-scan approximation. Each channel's median unflagged magnitude is plotted at the baseline's time-median UV coordinates, scaled by frequency. The radial segments span the channel widths. Mirrored points are conjugates. The observed colour scale spans its 1st to 99th percentiles. The Jy model uses a square-root colour scale. The spectra use linear axes and include all unflagged values in the medians.
+
+The track comparison uses the stored MS coordinates and the independent array projection. It matches antennas and epochs, reports the initial separation and shows displacement from each track's own starting point. The overview uses the MS for recorded baselines and the archive for the additional projected baselines. The plotter expects a single field and data description, a complete cross-baseline grid, and an archive with matching antenna order, pointing and a subset of the MS epochs.
+
+## Phase and averaging
+
+For each ordered pair \(p,q\), let \(R_p,R_q\) be the spherical source-to-antenna path lengths. In [CASA's UVW convention](https://casa.nrao.edu/Memos/CoordConvention.pdf), \(W=(P_p-P_q)\cdot\hat s_0\). The residual delay and instantaneous point-source visibility are
+
+\[
+\tau = (R_q-R_p-W)/c, \qquad V_{pq}(\nu) = I\exp(2\pi i\nu\tau).
+\]
+
+This produces the [positive CASA Fourier phase](https://codex-africanus.readthedocs.io/en/latest/rime-api.html) in the far-field limit. The MS path uses stored \(W\) at `TIME_CENTROID`. Use `--uvw-convention ant2-ant1` for input UVW computed with the opposite baseline, such as SCEPTer's ordered baselines. This changes the input UVW orientation and retains CASA output ordering.
+
+- The default solves for emission time per antenna with constant Earth-fixed velocity during light travel and includes Earth rotation. `--instantaneous` uses the supplied positions at reception.
+- An optional `--reference-distance-m D` multiplies flux by \(D^2/(R_p R_q)\). Use it when the supplied flux is normalized to a fixed distance. Leave it off for apparent fluxes already computed by a link model.
+- A rectangular channel multiplies the response by \(\mathrm{sinc}(\Delta\nu\tau)\). Each sub-exposure of duration \(h\) contributes \(\mathrm{sinc}(\nu h\dot\tau)\) times its central phasor and channel response, using normalized sinc. Signed sidelobes are retained.
+- The default is one linear fringe-rate segment per exposure. For rapid acceleration, long integrations or varying flux, increase `--time-steps` and compare complex results until stable. Pad the propagated time grid at both ends. `--no-time-average` and `--no-bandwidth-average` isolate each effect.
+
+## Scope and checks
+
+The [MSv2](https://casacore.github.io/casacore-notes/229.html) path supports UTC centroids, ITRF antenna positions, topocentric channel frequencies and multiple data descriptions. Time averaging assumes fixed J2000 or ICRS fields and approximates the change of UVW during each exposure by Earth rotation. Correlations I, XX, YY, RR and LL receive Stokes I. Q, U, V and cross-hands receive zero. Each emitter is an independent, unpolarized point source. Beam patterns, transmitter spectral structure, ionosphere, receiver gains and noise are outside this model. Absolute phase depends on the trajectory and the correlator delay model.
+
+Run `python -m pytest -q` with python-casacore installed. Tests cover spherical curvature, baseline reversal, closure, retarded paths, time and bandwidth decorrelation, SCEPTer frame conversion, mixed spectral windows and flag-preserving injection. MS tests skip when casacore is absent.
