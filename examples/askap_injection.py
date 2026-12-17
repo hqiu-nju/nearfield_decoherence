@@ -205,6 +205,12 @@ def plot_comparison(output, *, setup=None, path=None):
                         ticks.extend([0, 0.05, 0.1, 0.3, 0.5, 1])
                         if upper > 1.4:
                             ticks.append(upper)
+                        if upper >= 5:
+                            decades = 10.0 ** np.arange(
+                                -1, 1 + np.log10(max(-lower, upper))
+                            )
+                            values = np.r_[-decades[::-1], 0, decades]
+                            ticks = values[(values >= lower) & (values <= upper)]
                     cb = fig.colorbar(
                         im,
                         cax=bar,

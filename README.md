@@ -130,6 +130,10 @@ The repository includes the [far-field FITS](demo/askap-reference/farfield.fits)
 
 ![Dirty-image changes for the original, bright, steady and variable passes and the three input light curves](docs/askap-scenarios/overview.png)
 
+### Three satellites crossing the image
+
+The [field-crossing simulation](docs/askap-crossings/README.md) redirects both triples through the 8.53′ square image while retaining their flux histories. All three are inside together for about 0.4 seconds. Run `python -m examples.askap_crossings` to generate the tracks, images and UV comparisons.
+
 ### Optional Measurement Set export
 
 If you need MS files for another tool, install `python-casacore` and run

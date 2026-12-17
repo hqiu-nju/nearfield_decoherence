@@ -22,8 +22,9 @@ CASES = ("bright", "steady", "variable")
 class Scenario:
     """Labels for the fixed ASKAP experiment defined by write_tracks."""
 
-    def __init__(self, case):
+    def __init__(self, case, *, in_field=False):
         self.case = case
+        self.in_field = in_field
         self.title = {
             "original": "Original pass  ·  One satellite at 100 Jy",
             "bright": "One bright satellite  ·  10,000 Jy",
@@ -61,6 +62,17 @@ class Scenario:
             ("Flux", flux),
             ("Method", detail),
         ]
+        if self.in_field:
+            rows[2:4] = [
+                (
+                    "Motion",
+                    "7.5 km/s at 550 km midpoint height    ·    A moves east, B north and C west in the image",
+                ),
+                (
+                    "Field",
+                    "All three cross the 8.53′ square at the stored ASKAP pointing    ·    No primary-beam weighting",
+                ),
+            ]
         left = 0.067
         for i, (key, text) in enumerate(reversed(rows)):
             y = bottom + (0.16 + 0.245 * i) / height
