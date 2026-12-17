@@ -1,8 +1,13 @@
-# Near-field visibility simulator
+# Nearfield Decoherence
 
 ## Introduction
 
-This software converts the trajectories and apparent flux densities of near-field sources, such as satellites, into complex visibilities in the same format and phase reference used for far-field radio interferometry. It calculates the signal for each antenna pair, time and frequency channel, accounting for wavefront curvature, source motion and averaging over time and frequency.
+**Nearfield Decoherence?**
+From a distant galaxy, a radio wave arrives almost perfectly flat across the array. A satellite is close enough for the antennas to detect the curve of its wavefront. That’s the **near field**. As the satellite moves, an array tracking the galaxy sees the satellite’s signal drift in phase. Average those measurements together and they can partly cancel. That’s **decoherence**.
+
+A satellite can leave its mark on a radio image without ever crossing the frame. With `nearfield-vis`, you can simulate that interference, see how it changes the image, then refocus the array on the satellite itself. The twist is that the same phase shifts that make the satellite fade also give away its distance. You can also fit the curve of the wavefront and you can bring the satellite into focus.
+
+The Python package converts the trajectories and apparent flux densities of nearby sources into complex visibilities that share the phase reference of a far-field observation. It models wavefront curvature, source motion and averaging over time and frequency for each antenna pair.
 
 - **Simulate separate visibilities.** Save the near-field signal as a NumPy array or in a dedicated `NEARFIELD_DATA` column in a copy of a Measurement Set (MS).
 - **Add the signal to existing data.** Match the observation's antenna pairs, timestamps and channels, then add the simulated visibilities to unflagged samples in `DATA` or `CORRECTED_DATA` in a new MS. The original observation stays unchanged.
