@@ -43,11 +43,11 @@ class Scenario:
         paths = "Satellite A passes directly overhead, moving east."
         if self.case in ("steady", "variable", "overview"):
             paths = "A overhead, moving east    ·    B 40 km east, moving north    ·    C 40 km south, moving west"
-        flux = "Constant apparent flux density across time and frequency"
+        flux = "Constant in the central 50 MHz (919–968 MHz channel centres)    ·    Zero outside"
         if self.case == "variable":
-            flux = "Sinusoidal in log flux    ·    A, B and C complete 2, 3 and 4 cycles with different peak times"
+            flux = "Central 50 MHz only    ·    A, B and C complete 2, 3 and 4 cycles in log flux"
         if self.case == "overview":
-            flux = "Single passes use A. Both triples use A, B and C. Variable flux is sinusoidal in log space."
+            flux = "Central 50 MHz only    ·    Single passes use A. Both triples use A, B and C."
         rows = [
             (
                 "Sky",
@@ -108,10 +108,9 @@ def redraw(output, case, tracks):
     from .uv_subtraction import UVSubtraction, plot_subtraction
 
     dest = output / case
-    source = REFERENCE if case == "original" else dest
     dest.mkdir(exist_ok=True)
     setup = Scenario(case)
-    plot_comparison(source, setup=setup, path=dest / "comparison.png")
+    plot_comparison(dest, setup=setup)
     paths = [REFERENCE / f"part-{i:02d}.npz" for i in range(PARTS)]
     with np.load(paths[0]) as data:
         centre, freq = data["phase_centre_deg"], data["frequency_hz"]
@@ -189,7 +188,7 @@ def summarize(output):
             )
         )
         for case in ("original", *CASES):
-            folder = REFERENCE if case == "original" else output / case
+            folder = output / case
             dirty = 1000 * fits.getdata(folder / "difference.fits", "DIRTY_DIFF")
             restored = 1000 * fits.getdata(folder / "difference.fits", "RESTORED_DIFF")
             maps.append(dirty)
@@ -320,7 +319,7 @@ def main():
     for case in ("original", *CASES):
         tracks = None if case == "original" else load_tracks(output / f"{case}.csv")
         print(f"Preparing {case} figures", flush=True)
-        if args.figures_only or case == "original":
+        if args.figures_only:
             redraw(output, case, tracks)
         else:
             image_npz(

@@ -190,6 +190,7 @@ def simulate_ms(
     chunk_rows=1024,
     time_average=True,
     bandwidth_average=True,
+    emission_band_hz=None,
     uvw_convention="casa",
     time_steps=1,
     light_time=True,
@@ -203,6 +204,7 @@ def simulate_ms(
     all chunks succeed. Return the absolute path of the new MS.
     """
     options = dict(
+        emission_band_hz=emission_band_hz,
         uvw_convention=uvw_convention,
         time_steps=time_steps,
         light_time=light_time,

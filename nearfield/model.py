@@ -13,6 +13,18 @@ C = 299_792_458.0  # m/s
 OMEGA = 7.292115e-5  # rad/s
 
 
+def _band_mask(frequency_hz, band_hz):
+    """Select whole channels by centre frequency in the interval [low, high)."""
+    edges = np.asarray(band_hz, float)
+    if (
+        edges.shape != (2,)
+        or not np.isfinite(edges).all()
+        or not 0 <= edges[0] < edges[1]
+    ):
+        raise ValueError("Expected finite band edges with 0 <= low < high in Hz")
+    return (frequency_hz >= edges[0]) & (frequency_hz < edges[1])
+
+
 def _rotate_back(xyz, angle):
     """Express emission-frame vectors in the terrestrial frame at reception."""
     x, y, z = xyz.T
@@ -73,6 +85,7 @@ def simulate_rows(
     antenna2,
     uvw_m,
     frequency_hz,
+    emission_band_hz=None,
     channel_width_hz=0.0,
     exposure_s=0.0,
     declination_rad=None,
@@ -89,6 +102,8 @@ def simulate_rows(
     SCEPTer UVW use 'ant2-ant1'. Both give CASA-ordered visibilities.
     Exposure and declination may be scalars or one per row. Width may be
     scalar or per channel. Zero widths or exposures disable that average.
+    emission_band_hz=(low, high) limits all tracks to whole channels with
+    centres in [low, high). Other channels retain zero signal.
 
     A rectangular channel is integrated analytically at each sub-exposure
     midpoint. The time integral uses a local linear phase approximation and
@@ -146,6 +161,11 @@ def simulate_rows(
         up = _array_up(centre)
         threshold = np.sin(np.deg2rad(min_elevation_deg))
 
+    band = (
+        slice(None) if emission_band_hz is None else _band_mask(freq, emission_band_hz)
+    )
+    nchan = freq.size
+    freq, width = freq[band], width[band]
     vis = np.zeros((t.size, freq.size), dtype=np.complex128)
     station_p, station_q = xyz[p], xyz[q]
     duration = exposure / time_steps
@@ -178,4 +198,9 @@ def simulate_rows(
             if duration.any():
                 signal *= np.sinc((delay_rate * duration)[:, None] * freq)
             vis += amplitude[:, None] * signal
-    return vis / time_steps
+    vis /= time_steps
+    if emission_band_hz is None:
+        return vis
+    result = np.zeros((t.size, nchan), dtype=np.complex128)
+    result[:, band] = vis
+    return result

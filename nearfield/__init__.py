@@ -1,6 +1,7 @@
 """Visibility simulation for externally propagated near-field sources."""
 
 from .array import simulate_array
+from .fitting import NearFieldFit, fit_nearfield
 from .imaging import (
     CleanImage,
     hogbom_clean,
@@ -15,8 +16,10 @@ from .tracks import Track, load_tracks
 
 __all__ = [
     "CleanImage",
+    "NearFieldFit",
     "PointSource",
     "Track",
+    "fit_nearfield",
     "hogbom_clean",
     "image_ms",
     "image_visibilities",

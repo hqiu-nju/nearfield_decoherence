@@ -14,7 +14,7 @@ def archive(tmp_path, monkeypatch):
     """UVW repeats within a block while the near-field signal changes."""
     rng = np.random.default_rng(17)
     shape = (1, 2, 380, 2)
-    freq = np.array([800e6, 1.1e9])
+    freq = np.array([943e6, 1.1e9])
     source = tmp_path / "demo" / "askap-reference"
     source.mkdir(parents=True)
     parts = []
@@ -65,6 +65,7 @@ def test_direct_demo_without_ms_or_setup(archive, monkeypatch):
     assert {p.name for p in output.iterdir()} == {
         "farfield.fits",
         "injected.fits",
+        "flagged.fits",
         "difference.fits",
     }
 
@@ -73,6 +74,7 @@ def test_direct_demo_without_ms_or_setup(archive, monkeypatch):
 
     # Check all six files, including a batch crossing a part boundary.
     near = join("nearfield_jy")
+    near[..., 1] = 0  # Only 943 MHz lies in the satellite band.
     sky = np.broadcast_to(join("farfield_jy"), near.shape)
     weights = np.where(join("flags"), 0, join("weights")).astype(float)
     uv, means = summary.means()
@@ -90,19 +92,22 @@ def test_direct_demo_without_ms_or_setup(archive, monkeypatch):
         atol=1e-7,
     )
     np.testing.assert_allclose(means["recovered"], 1, atol=1e-7)
-    for name, vis in [("injected", sky + near), ("farfield", sky)]:
+    for name, vis in [("injected", sky + near), ("farfield", sky), ("flagged", sky)]:
+        flags = join("flags")
+        if name == "flagged":
+            flags[..., 0] = True
         expected = image_visibilities(
             join("uvw_m"),
             parts[0]["frequency_hz"],
             vis,
             weights=join("weights"),
-            flags=join("flags"),
+            flags=flags,
             **askap_injection.GRID,
             **askap_injection.CLEAN,
         )
         with fits.open(output / f"{name}.fits") as result:
             header = result[0].header
-            assert header["NSAMPLE"] == np.count_nonzero(~join("flags"))
+            assert header["NSAMPLE"] == np.count_nonzero(~flags)
             assert header["BUNIT"] == "Jy/beam"
             assert header["CRVAL1"] == 8.0 and header["CRVAL2"] == -12.0
             assert header["RADESYS"] == "FK5"
@@ -202,7 +207,16 @@ def test_replacement_uses_npz_geometry_and_averaging(monkeypatch):
     np.testing.assert_array_equal(args["channel_width_hz"], data["channel_width_hz"])
     np.testing.assert_array_equal(args["exposure_s"], [0.1, 0.2])
     assert args["time_steps"] == 4
+    assert args["emission_band_hz"] == (918.5e6, 968.5e6)
     assert args["declination_rad"] == pytest.approx(-np.pi / 6)
+
+
+def test_askap_emission_channels():
+    with np.load("demo/askap-reference/part-00.npz") as data:
+        band = askap_injection.satellite_channels(data["frequency_hz"])
+        np.testing.assert_array_equal(np.flatnonzero(band), np.arange(119, 169))
+        assert abs(data["channel_width_hz"][band]).sum() == 50e6
+        assert (~band).sum() == 238
 
 
 def test_optional_ms_only(archive, monkeypatch):

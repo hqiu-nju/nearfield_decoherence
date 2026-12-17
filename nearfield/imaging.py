@@ -9,7 +9,7 @@ import numpy as np
 from scipy import fft, ndimage, signal
 from scipy.special import i0
 
-from .model import C
+from .model import C, _band_mask
 from .ms import _check_column, _tables
 
 
@@ -365,23 +365,36 @@ def _ms_weights(rows, channels, corr):
     return rows.getcol("WEIGHT")[:, corr, None]
 
 
-def _ms_chunks(ms, indices, column, freq, channels, corr):
+def _ms_chunks(ms, indices, column, freq, channels, corr, flag_band_hz):
     step = min(4096, max(1, 1_200_000 // len(freq)))
+    exclude = None if flag_band_hz is None else _band_mask(freq[channels], flag_band_hz)
     for start in range(0, len(indices), step):
         with ms.selectrows(indices[start : start + step].tolist()) as rows:
             uvw = rows.getcol("UVW")
             vis = rows.getcol(column)[:, channels, corr]
             flags = rows.getcol("FLAG")[:, channels, corr]
+            if exclude is not None:
+                flags |= exclude
             weight = _ms_weights(rows, channels, corr)
             yield uvw, freq[channels], vis, weight.astype(float), flags
 
 
 def image_ms(
-    path, *, column="DATA", corr=0, field_id=None, ddid=None, channels=None, **options
+    path,
+    *,
+    column="DATA",
+    corr=0,
+    field_id=None,
+    ddid=None,
+    channels=None,
+    flag_band_hz=None,
+    **options,
 ):
     """Image one MS field, data description and correlation, read-only.
 
-    channels is an optional slice of channel indices. Pass imaging options
+    channels is an optional slice of channel indices. flag_band_hz=(low, high)
+    also excludes channels centred in [low, high) for this image only.
+    Pass imaging options
     as for image_visibilities. The result retains the column's declared units.
     """
     ct = _tables()
@@ -437,7 +450,8 @@ def image_ms(
             if not isinstance(channels, slice) or not freq[channels].size:
                 raise ValueError("channels must select a nonempty slice")
         result = image_visibility_chunks(
-            _ms_chunks(ms, indices, column, freq, channels, corr), **options
+            _ms_chunks(ms, indices, column, freq, channels, corr, flag_band_hz),
+            **options,
         )
         units = ms.getcolkeywords(column).get("QuantumUnits", [])
         result.unit = str(units[0]) if len(units) else ""

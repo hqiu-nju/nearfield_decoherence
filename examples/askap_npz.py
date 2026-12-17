@@ -14,6 +14,7 @@ import numpy as np
 from nearfield import image_visibility_chunks, load_tracks, simulate_rows
 from nearfield.ms import _tables
 
+from .askap_injection import SATELLITE_BAND_HZ, satellite_channels
 from .uv_subtraction import UVSubtraction, plot_subtraction
 
 PARTS = 6
@@ -29,9 +30,14 @@ SUBTABLES = (
 )
 
 
+def _archived_satellite(data):
+    """Keep the original in-band flux and leave the broadband archive intact."""
+    return np.where(satellite_channels(data["frequency_hz"]), data["nearfield_jy"], 0)
+
+
 def _satellite(data, tracks, time_steps):
     if tracks is None:
-        return data["nearfield_jy"]
+        return _archived_satellite(data)
     # Use exactly the stored far-field tracking grid, just as simulate_ms does.
     times = data["time_s"]
     vis = simulate_rows(
@@ -42,6 +48,7 @@ def _satellite(data, tracks, time_steps):
         antenna2=data["antenna2"].ravel(),
         uvw_m=data["uvw_m"].reshape(-1, 3),
         frequency_hz=data["frequency_hz"],
+        emission_band_hz=SATELLITE_BAND_HZ,
         channel_width_hz=data["channel_width_hz"],
         exposure_s=data["exposure_s"].ravel(),
         declination_rad=np.deg2rad(data["phase_centre_deg"][1]),
@@ -74,13 +81,15 @@ def _parts(paths, centre, freq, product, tracks, time_steps, *, subtraction=None
                 vis = _satellite(data, tracks, time_steps)
             else:
                 vis = np.broadcast_to(data["farfield_jy"], flags.shape)
-                if product == "injected":
+                if product in ("injected", "flagged"):
                     sky = vis
                     satellite = _satellite(data, tracks, time_steps)
                     if satellite.shape != flags.shape:
                         raise ValueError(f"Inconsistent satellite shape in {path}")
                     vis = sky + np.where(flags, 0, satellite)
-                    if subtraction is not None:
+                    if product == "flagged":
+                        flags = flags | satellite_channels(freq)
+                    elif subtraction is not None:
                         subtraction.add(data, uvw, weights, flags, sky, satellite, vis)
             if vis.shape != flags.shape:
                 raise ValueError(f"Inconsistent visibility shape in {path}")
@@ -148,13 +157,14 @@ def image_npz(source, output, *, tracks=None, time_steps=2, uv_only=False, setup
         before = image("farfield", **CLEAN)
         after = image("injected", **CLEAN)
         added = image("nearfield", niter=0)
+        flagged = image("flagged", **CLEAN)
     output.mkdir(parents=True)
     plot_options = {} if setup is None else {"setup": setup}
     plot_subtraction(subtraction, output / "uv-subtraction.png", **plot_options)
     print(f"Wrote {output / 'uv-subtraction.png'}")
     if uv_only:
         return
-    write_comparison(before, after, added, output)
+    write_comparison(before, after, added, flagged, output)
     plot_comparison(output, **plot_options)
     print(f"Wrote FITS images and {output / 'comparison.png'}")
     return before, after
@@ -283,7 +293,7 @@ def _write_setup(ms, setup):
 
 
 def restore(source, output):
-    """Reconstruct both MSs from the archived arrays without resimulating."""
+    """Build the sky and 50 MHz injection MSs from the archived arrays."""
     ct = _tables()
     far, mixed = output / "farfield.ms", output / "injected.ms"
     output.mkdir(parents=True, exist_ok=False)
@@ -317,7 +327,7 @@ def restore(source, output):
                     flags = d["flags"]
                     sky = np.broadcast_to(d["farfield_jy"], SHAPE)
                     if target == mixed:
-                        near = d["nearfield_jy"]
+                        near = _archived_satellite(d)
                         sky = sky + np.where(flags, 0, near)
                         ms.putcol(
                             "NEARFIELD_DATA", near.reshape(ROWS, -1, 1), start, ROWS
@@ -373,7 +383,7 @@ def main(argv=None):
     mode.add_argument(
         "--ms-only",
         action="store_true",
-        help="Export the archived Measurement Sets instead of imaging",
+        help="Export sky and 50 MHz injection Measurement Sets instead of imaging",
     )
     args = parser.parse_args(argv)
     default = "demo/askap-uv" if args.uv_only else "demo/askap-npz"

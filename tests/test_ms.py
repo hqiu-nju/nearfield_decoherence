@@ -90,6 +90,33 @@ def test_propagation_epochs_use_unique_centroids(template):
     np.testing.assert_array_equal(ms_times_mjd(template), (T0 + np.arange(3)) / 86400)
 
 
+def test_narrowband_injection_and_flagging(template, tmp_path):
+    from nearfield import image_ms
+
+    band = (801e6, 802e6)
+    mixed = simulate_ms(
+        template,
+        tmp_path / "mixed.ms",
+        [overhead()],
+        add_to="DATA",
+        emission_band_hz=band,
+    )
+    with ct.table(str(mixed), ack=False) as ms:
+        model = ms.getcell("NEARFIELD_DATA", 0)[:, 0]
+        np.testing.assert_array_equal(model[[0, 2]], 0)
+        assert abs(model[1]) > 0
+        np.testing.assert_array_equal(ms.getcell("NEARFIELD_DATA", 1), 0)
+    options = {"ddid": 0, "npix": 32, "niter": 0}
+    with ct.table(str(mixed), readonly=False, ack=False) as ms:
+        ms.putcol("WEIGHT", np.ones((3, 4), np.float32), 0, 3, 2)
+    flagged = image_ms(mixed, flag_band_hz=band, **options)
+    retained = image_ms(mixed, channels=slice(2, 3), **options)
+    np.testing.assert_allclose(flagged.dirty, retained.dirty)
+    np.testing.assert_allclose(flagged.psf, retained.psf)
+    assert flagged.samples == 2
+    assert image_ms(mixed, **options).samples == 4
+
+
 @pytest.mark.parametrize("add_to", [None, "DATA", "CORRECTED_DATA"])
 def test_model_and_optional_injection(template, tmp_path, add_to):
     output = tmp_path / "simulation.ms"

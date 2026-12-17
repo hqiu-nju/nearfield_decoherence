@@ -1,0 +1,3 @@
+include CHANGELOG.md
+# The ASKAP integration tests need the repository's example scripts and 220 MB archive.
+exclude tests/test_askap_*.py

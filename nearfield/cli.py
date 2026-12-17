@@ -40,6 +40,13 @@ def main(argv=None):
         help="look-angle geometry (default cysgp4)",
     )
     parser.add_argument(
+        "--emission-band-hz",
+        type=float,
+        nargs=2,
+        metavar=("LOW", "HIGH"),
+        help="emit only in channels with LOW <= centre frequency < HIGH (Hz)",
+    )
+    parser.add_argument(
         "--min-elevation-deg",
         type=float,
         help="mask sources below this elevation at the array centroid",
@@ -88,6 +95,7 @@ def main(argv=None):
             args.output,
             sources,
             add_to=args.add_to,
+            emission_band_hz=args.emission_band_hz,
             time_average=not args.no_time_average,
             bandwidth_average=not args.no_bandwidth_average,
             time_steps=args.time_steps,

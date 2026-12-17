@@ -5,11 +5,18 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "nearfield-vis"
 version = "0.1.0"
-description = "Simulate near-field radio interferometer visibilities from external trajectories"
+description = "Simulate, focus and fit near-field radio interferometer visibilities"
+readme = "README.md"
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 requires-python = ">=3.10"
 dependencies = ["numpy>=1.23", "scipy>=1.10", "astropy>=5.3", "pyerfa>=2.0"]
+
+[project.urls]
+Repository = "https://github.com/hqiu-nju/nearfield_decoherence"
+Documentation = "https://github.com/hqiu-nju/nearfield_decoherence#readme"
+Changelog = "https://github.com/hqiu-nju/nearfield_decoherence/blob/main/CHANGELOG.md"
+Issues = "https://github.com/hqiu-nju/nearfield_decoherence/issues"
 
 [project.optional-dependencies]
 demo = ["matplotlib>=3.7"]

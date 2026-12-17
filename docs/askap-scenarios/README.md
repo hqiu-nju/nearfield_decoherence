@@ -7,10 +7,12 @@ satellite visibilities that retain double precision when added to the archived s
 
 | Case | Input per satellite | Peak absolute dirty change (mJy/beam) | CLEAN iterations | Peak absolute CLEAN residual (mJy/beam) |
 | --- | --- | ---: | ---: | ---: |
-| [Original archive](original/comparison.png) · [UV](original/uv-subtraction.png) | 100 Jy | 7.59 | 714 | 1.00 |
-| [One bright](bright/comparison.png) · [UV](bright/uv-subtraction.png) | 10,000 Jy | 758.90 | 2,000 | 16.09 |
-| [Three steady](steady/comparison.png) · [UV](steady/uv-subtraction.png) | 100 Jy | 19.26 | 1,347 | 1.00 |
-| [Three variable](variable/comparison.png) · [UV](variable/uv-subtraction.png) | 0.1–10,000 Jy | 1,163.39 | 2,000 | 35.02 |
+| [Original pass](original/comparison.png) · [UV](original/uv-subtraction.png) | 100 Jy | 2.15 | 213 | 1.00 |
+| [One bright](bright/comparison.png) · [UV](bright/uv-subtraction.png) | 10,000 Jy | 215.22 | 2,000 | 5.57 |
+| [Three steady](steady/comparison.png) · [UV](steady/uv-subtraction.png) | 100 Jy | 22.90 | 1,191 | 1.00 |
+| [Three variable](variable/comparison.png) · [UV](variable/uv-subtraction.png) | 0.1–10,000 Jy | 852.66 | 2,000 | 25.17 |
+
+Each comparison includes a third column showing the combined data with the 50 emission channels flagged. The imager uses the remaining 238 channels for `flagged.fits` and recomputes the beam. The table reports results before flagging.
 
 The dirty difference is the injected image minus the sky-only image. The
 restored difference also depends on the CLEAN model. The bright and variable
@@ -24,8 +26,7 @@ All passes are synthetic straight lines at 7.5 km/s in the tangent plane
 550 km above the array. [A](bright.csv) follows the original eastward pass.
 At mid-observation B is 40 km east of A and moving north, while C is 40 km
 south of A and moving west. The [steady](steady.csv) and [variable](variable.csv)
-triples have identical trajectories. Their fluxes are apparent and flat in
-frequency. Variable fluxes oscillate sinusoidally in log10 Jy with two,
+triples have identical trajectories. Their apparent fluxes are flat within the central 50 MHz (channel centres near 919–968 MHz) and zero elsewhere. Variable fluxes oscillate sinusoidally in log10 Jy with two,
 three and four cycles across the 336 integrations and different peak times.
 Each averages about 1,703 Jy at integration centres. The steady and variable
 cases differ in both mean flux and variability.
@@ -47,8 +48,8 @@ python -m examples.askap_lightcurves --output demo/askap-scenarios
 python -m examples.askap_trajectories --output demo/askap-scenarios
 ```
 
-The first command writes the three sets of FITS images under `demo/askap-scenarios/`.
-The original images come from the [ASKAP archive](../../demo/askap-reference).
+The first command writes all four sets of FITS images under `demo/askap-scenarios/`.
+The original pass uses the central 50 channels from the [ASKAP archive](../../demo/askap-reference).
 Use the `DIRTY_DIFF` and `RESTORED_DIFF` planes in each `difference.fits`
 for quantitative comparisons in Jy/beam. The overview shares a colour scale
 across cases. The individual plots adapt their scales to each case.

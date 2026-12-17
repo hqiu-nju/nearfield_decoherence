@@ -212,3 +212,25 @@ def test_reject_bad_metadata(extra):
             [Track("s", [0], [ORIGIN + [Z, 0, 0]])],
             **(params | extra),
         )
+
+
+def test_emission_band_preserves_in_band_visibilities_and_channel_order():
+    xyz = ORIGIN + [[0, 0, 0], [0, 1200, 0]]
+    track = Track("pass", [0], [ORIGIN + [Z, 0, 0]], 7)
+    options = dict(
+        time_s=[0],
+        antenna1=[0],
+        antenna2=[1],
+        uvw_m=[[-1200, 0, 0]],
+        frequency_hz=[969e6, 968.5e6, 943e6, 918.5e6, 917e6],
+        channel_width_hz=[1e6, 1e6, 2e6, 1e6, 1e6],
+    )
+    full = simulate_rows(xyz, [track], **options)
+    narrow = simulate_rows(xyz, [track], emission_band_hz=(918.5e6, 968.5e6), **options)
+    np.testing.assert_array_equal(narrow[:, [0, 1, 4]], 0)
+    assert_allclose(narrow[:, 2:4], full[:, 2:4])
+    assert_array_equal(
+        simulate_rows(xyz, [track], emission_band_hz=(1, 2), **options), 0
+    )
+    with pytest.raises(ValueError, match="band edges"):
+        simulate_rows(xyz, [track], emission_band_hz=(2, 1), **options)

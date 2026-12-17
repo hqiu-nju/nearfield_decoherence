@@ -16,10 +16,12 @@ The field is the 256 × 256 pixel SIN image with 2 arcsec pixels, viewed from th
 
 | Tracks | Images | UV subtraction | Peak absolute dirty change (Jy/beam) | Peak CLEAN residual (Jy/beam) |
 | --- | --- | --- | ---: | ---: |
-| [Steady](steady.csv) | [Comparison](steady/comparison.png) | [UV](steady/uv-subtraction.png) | 8.457 | 0.096 |
-| [Variable](variable.csv) | [Comparison](variable/comparison.png) | [UV](variable/uv-subtraction.png) | 219.297 | 3.649 |
+| [Steady](steady.csv) | [Comparison](steady/comparison.png) | [UV](steady/uv-subtraction.png) | 1.511 | 0.021 |
+| [Variable](variable.csv) | [Comparison](variable/comparison.png) | [UV](variable/uv-subtraction.png) | 39.995 | 1.095 |
 
-CLEAN reached the 2,000-iteration cap in both runs before meeting the 1 mJy/beam target. The dirty difference isolates the simulated satellite response. The variable run also has a higher mean input flux.
+All three emitters share the central 50 MHz, with channel centres near 919–968 MHz. The third column of each comparison shows the combined sky and satellite data with those channels flagged. The remaining 238 channels reproduce the sky observed with the same flags. The beam changes slightly from the full-band image.
+
+CLEAN on the unflagged injection reached the 2,000-iteration cap in both runs before meeting the 1 mJy/beam target. The dirty difference isolates the simulated satellite response. The variable run also has a higher mean input flux.
 
 To regenerate the plots, CSVs and FITS files from the project root, choose a fresh output directory.
 
