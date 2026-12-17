@@ -15,9 +15,9 @@ Licensed under the [GNU General Public License, version 3 only](LICENSE).
 - [Introduction](#introduction)
 - [Installation](#installation)
 - [Example simulation with ASKAP](#example-simulation-with-askap)
+  - [Single satellite at two brightness levels](#single-satellite-at-two-brightness-levels)
   - [Three simultaneous field crossings](#three-simultaneous-field-crossings)
-  - [Steady and variable signals](#steady-and-variable-signals)
-  - [Reproduce the crossings](#reproduce-the-crossings)
+  - [Reproduce the comparison](#reproduce-the-comparison)
 - [Function usage](#function-usage)
   - [Load source trajectories](#load-source-trajectories)
   - [Simulate an array](#simulate-an-array)
@@ -35,38 +35,46 @@ Use Python 3.10 or later. From the project root, install the simulator and plott
 python -m pip install -e '.[demo]'
 ```
 
-The crossing simulation uses the [bundled ASKAP archive](demo/askap-reference). For the optional Measurement Set (MS) functions, install `python-casacore` with `python -m pip install -e '.[ms]'`. If a wheel is unavailable, use `conda install -c conda-forge python-casacore` in the active Conda environment.
+All four simulations use the [bundled ASKAP archive](demo/askap-reference). For the optional Measurement Set (MS) functions, install `python-casacore` with `python -m pip install -e '.[ms]'`. If a wheel is unavailable, use `conda install -c conda-forge python-casacore` in the active Conda environment.
 
 ## Example simulation with ASKAP
 
+Compare one satellite passing outside the image at two brightness levels with three satellites crossing the image together. All four runs use the same sky of two stationary point sources (1.00 and 0.30 Jy), 276 antenna pairs, 336 integrations of 13.824 ms and 288 channels of 1 MHz each.
+
+The **peak change** is the largest absolute pixel difference between the dirty images with and without satellites. All four values use the same units.
+
+| Satellite paths | Flux density per satellite | Peak change (Jy/beam) | Results |
+| --- | ---: | ---: | --- |
+| [One overhead](demo/askap-pass.csv) | 100 Jy | 0.00759 | [Images](docs/askap-scenarios/original/comparison.png) · [UV subtraction](docs/askap-scenarios/original/uv-subtraction.png) |
+| [One overhead, brighter](docs/askap-scenarios/bright.csv) | 10,000 Jy | 0.75890 | [Images](docs/askap-scenarios/bright/comparison.png) · [UV subtraction](docs/askap-scenarios/bright/uv-subtraction.png) |
+| [Three crossing, steady](docs/askap-crossings/steady.csv) | 100 Jy | 8.457 | [Images](docs/askap-crossings/steady/comparison.png) · [UV subtraction](docs/askap-crossings/steady/uv-subtraction.png) |
+| [Three crossing, variable](docs/askap-crossings/variable.csv) | 0.1–10,000 Jy | 219.297 | [Images](docs/askap-crossings/variable/comparison.png) · [UV subtraction](docs/askap-crossings/variable/uv-subtraction.png) |
+
+### Single satellite at two brightness levels
+
+One satellite passes 550 km above the array, moving east at 7.5 km/s. It stays outside the 8.53′ square image. Its signal still contributes to the measured visibilities because the simulation applies no primary-beam attenuation. The imager aligns phases for a stationary, distant sky, so the moving satellite's signal partly cancels as the imager combines measurements.
+
+Repeating the same pass at 10,000 Jy instead of 100 Jy isolates the effect of brightness. The peak change grows by a factor of 100, from **7.59 to 758.90 mJy/beam**, because the dirty image is a linear combination of the visibilities.
+
 ### Three simultaneous field crossings
 
-Three synthetic satellites cross an 8.53′ square image containing two stationary point sources of 1.00 and 0.30 Jy. Satellite A moves east, B moves north and C moves west. Each travels at 7.5 km/s and reaches a height of 550 km at the midpoint of its track.
-
-All three appear inside the image together for about **0.4 seconds**, from 2.115 to 2.516 seconds after the first integration centre. The simulator includes all 336 integrations, even when the satellites are outside the image. It applies no primary-beam attenuation.
+Satellite A moves east, B moves north and C moves west. Each travels at 7.5 km/s at a midpoint height of 550 km. All three appear inside the image together for about **0.4 seconds**, from 2.115 to 2.516 seconds after the first integration centre. The simulator includes all 336 integrations, even when the satellites are outside the image.
 
 ![ASKAP satellite paths, time intervals inside the field and variable flux densities](docs/askap-crossings/trajectories.png)
 
-### Steady and variable signals
+The steady and variable runs use identical crossing tracks. In the variable run, bright intervals contribute more strongly and each satellite averages about 1,703 Jy at the integration centres. The larger peak therefore reflects both higher mean brightness and variability. Comparing the single-satellite and crossing runs also changes the trajectories, so the difference cannot be attributed to satellite count alone.
 
-Both runs use the same tracks, 276 antenna pairs, 13.824 ms integrations and 288 channels of 1 MHz each. To measure the satellite contribution, subtract the sky-only dirty image from the dirty image with satellites. The peak change is the largest absolute difference across all pixels.
+### Reproduce the comparison
 
-| Tracks | Flux density per satellite | Peak change (Jy/beam) | Results |
-| --- | ---: | ---: | --- |
-| [Steady](docs/askap-crossings/steady.csv) | 100 Jy | 8.457 | [Images](docs/askap-crossings/steady/comparison.png) · [UV subtraction](docs/askap-crossings/steady/uv-subtraction.png) |
-| [Variable](docs/askap-crossings/variable.csv) | 0.1–10,000 Jy | 219.297 | [Images](docs/askap-crossings/variable/comparison.png) · [UV subtraction](docs/askap-crossings/variable/uv-subtraction.png) |
-
-The imager aligns phases for a stationary, distant sky. A satellite's motion and curved wavefront leave residual phase differences, so its signal can partly cancel as the imager combines measurements. In the variable run, bright intervals contribute more strongly. Each satellite also averages about 1,703 Jy at the integration centres, so the larger peak reflects both higher mean brightness and variability.
-
-### Reproduce the crossings
-
-Run the following command from the project root with a new output directory.
+Run these commands from the project root with fresh output directories. The first uses the archived 100 Jy pass, the second repeats it at 10,000 Jy, and the third generates both crossing runs.
 
 ```bash
+python -m examples.askap_npz --output demo/askap-single
+python -m examples.askap_npz --track docs/askap-scenarios/bright.csv --output demo/askap-bright
 python -m examples.askap_crossings --output demo/askap-crossings
 ```
 
-The command writes both sets of tracks, projected positions, FITS images and comparison plots. See the [crossing guide](docs/askap-crossings/README.md) for the projection method and [per-sample positions and fluxes](docs/askap-crossings/positions.csv).
+Each run produces FITS images and comparison plots. See the [crossing guide](docs/askap-crossings/README.md) for the projection method and [per-sample positions and fluxes](docs/askap-crossings/positions.csv).
 
 ## Function usage
 
